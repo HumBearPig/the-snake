@@ -42,8 +42,13 @@ clock = pygame.time.Clock()
 class GameObject:
     """Базовый класс для игровых объектов."""
 
-    def __init__(self, body_color=None):
-        self.position = (SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2)
+    def __init__(
+            self,
+            body_color: tuple[int, int, int] = BOARD_BACKGROUND_COLOR
+    ):
+        self.position: tuple[int, int] = (
+            SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2
+        )
         self.body_color = body_color
 
     def draw(self):
@@ -78,10 +83,10 @@ class Snake(GameObject):
     def __init__(self):
         super().__init__(SNAKE_COLOR)
         self.length = 1
-        self.positions = [self.position]
-        self.direction = RIGHT
-        self.next_direction = None
-        self.last = None
+        self.positions: list[tuple[int, int]] = [self.position]
+        self.direction: tuple[int, int] = RIGHT
+        self.next_direction: tuple[int, int] | None = None
+        self.last: tuple[int, int] | None = None
 
     def get_head_position(self):
         """Возвращает координаты головы змейки."""
