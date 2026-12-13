@@ -2,6 +2,7 @@ import json
 import logging
 from functools import lru_cache
 from logging.handlers import RotatingFileHandler
+from math import hypot
 from pathlib import Path
 from random import choice
 
@@ -26,10 +27,13 @@ BOARD_BACKGROUND_COLOR = (0, 0, 0)
 BORDER_COLOR = (93, 216, 228)
 
 # Цвет яблока
-APPLE_COLOR = (255, 0, 0)
+APPLE_COLOR = (255, 48, 56)
 
 # Цвет змейки
-SNAKE_COLOR = (0, 255, 0)
+SNAKE_COLOR = (66, 214, 50)
+SCALES = ('#084522', '#13762D', '#24A832', SNAKE_COLOR,
+          '#82F542', '#C6FF83')
+ANGLES = {RIGHT: 0, UP: 90, LEFT: 180, DOWN: 270}
 
 # Частота кадров и скорость движения в клетках за секунду:
 SPEED = 60
@@ -77,6 +81,143 @@ def setup_logging():
     logger.setLevel(logging.DEBUG)
 
 
+def pixel_art(rows, palette):
+    """Собирает прозрачный спрайт из рядов пикселей."""
+    image = pygame.Surface((20, 20), pygame.SRCALPHA)
+    for y, row in enumerate(rows):
+        for x, pixel in enumerate(row):
+            if pixel != '.':
+                image.set_at((x, y), palette[int(pixel)])
+    return image
+
+
+@lru_cache
+def apple_sprite(frame, color):
+    """Рисует яблоко с листом и движущимся бликом."""
+    palette = ('#670F28', '#A5122F', '#D61F35', color, '#FF7770',
+               '#FFF1D6', '#A66937', '#5C3521', '#37AE32', '#ACF64E')
+    image = pixel_art((
+        '.......76....88888',
+        '........76..89998',
+        '........76.89988',
+        '.........76888',
+        '....0000.77.0000',
+        '..0044440000443300',
+        '.044433344333333320',
+        '.043333333333333320',
+        '04333333333333333220',
+        '04333333333333333220',
+        '03333333333333333210',
+        '03333333333333332210',
+        '02333333333333332210',
+        '.023333333333332210',
+        '.023333333333322110',
+        '..0233333333222110',
+        '..0122222222221110',
+        '...01112222111110',
+        '....011100001110',
+        '.....000....000',
+    ), palette)
+    x = (4, 5, 6, 5)[frame]
+    image.fill(palette[5], (x, 7, 3, 2))
+    image.fill(palette[5], (x - 1, 9, 2, 2))
+    if frame == 2:
+        image.fill(palette[5], (x + 1, 6, 1, 4))
+    return pygame.transform.scale(image, (GRID_SIZE, GRID_SIZE))
+
+
+@lru_cache
+def head_sprite(direction, single, blink, tongue):
+    """Поворачивает голову с нужным кадром глаз и язычка."""
+    image = pixel_art((
+        '.....0000000',
+        '...00445555400',
+        '..0445544444440',
+        '.044444444444440',
+        '.044433333333330',
+        '04443333333333330',
+        '04333333333333330',
+        '04333333333333330',
+        '03333333333333310',
+        '03333333333333330',
+        '03333333333333330',
+        '03333333333333310',
+        '02333333333333320',
+        '02333333333333220',
+        '02233333333332220',
+        '.012222222222210',
+        '.011222222222110',
+        '..0111111111110',
+        '...0011111100',
+        '.....0000000',
+    ), SCALES)
+    if single:
+        image.fill((0, 0, 0, 0), (0, 0, 1, 20))
+    else:
+        image.fill(SCALES[3], (0, 5, 2, 10))
+    for y in (5, 14):
+        image.fill('#101820', (8, y, 6, 1))
+        if not blink:
+            pygame.draw.rect(image, '#101820', (8, y - 3, 6, 6),
+                             border_radius=2)
+            image.fill('#FFFFFF', (9, y - 2, 4, 4))
+            image.fill('#101820', (11, y - 1, 2, 3))
+    if tongue:
+        image.fill(PINK, (16, 9, tongue, 2))
+        image.set_at((16 + tongue, 8), PINK)
+        image.set_at((16 + tongue, 11), PINK)
+    image = pygame.transform.rotate(image, ANGLES[direction])
+    return pygame.transform.scale(image, (GRID_SIZE, GRID_SIZE))
+
+
+def draw_corner(image, front, back, gradient):
+    """Рисует четверть кольца с градиентом прямого сегмента."""
+    cx = 20 if RIGHT in (front, back) else 0
+    cy = 20 if DOWN in (front, back) else 0
+    if not cy:
+        gradient = gradient[::-1]
+    for y in range(20):
+        for x in range(20):
+            radius = hypot(x + 0.5 - cx, y + 0.5 - cy)
+            if 2 <= radius < 18:
+                image.set_at((x, y), gradient[17 - int(radius)])
+
+
+@lru_cache
+def body_sprite(front, back, color):
+    """Создаёт прямой сегмент, изгиб или заострённый кончик хвоста."""
+    image = pygame.Surface((20, 20), pygame.SRCALPHA)
+    palette = (*SCALES[:3], color, *SCALES[4:])
+    gradient = [palette[int(i)] for i in '0454433333322210']
+    if back is None:
+        for x in range(20):
+            height = 1 + x * 7 // 19
+            for y in range(10 - height, 10 + height):
+                shade = (y + height - 10) * 8 // height
+                image.set_at((x, y), gradient[shade])
+        image = pygame.transform.rotate(image, ANGLES[front])
+    elif front == (-back[0], -back[1]):
+        for y, shade in enumerate(gradient, 2):
+            inset = max(0, 5 - y, y - 14)
+            image.fill(shade, (inset, y, 20 - 2 * inset, 1))
+        image.fill(palette[1], (0, 5, 1, 10))
+        image.fill(palette[5], (4, 5, 5, 1))
+        if front[1]:
+            image = pygame.transform.rotate(image, 90)
+    else:
+        draw_corner(image, front, back, gradient)
+    return pygame.transform.scale(image, (GRID_SIZE, GRID_SIZE))
+
+
+def neighbor_direction(start, end):
+    """Определяет направление к соседу с учётом перехода через край."""
+    dx = (end[0] - start[0]) % SCREEN_WIDTH
+    dy = (end[1] - start[1]) % SCREEN_HEIGHT
+    if dx:
+        return RIGHT if dx == GRID_SIZE else LEFT
+    return DOWN if dy == GRID_SIZE else UP
+
+
 class GameObject:
     """Базовый класс для игровых объектов."""
 
@@ -108,11 +249,11 @@ class Apple(GameObject):
             self.position = choice(tuple(free))
             logger.debug('APPLE position=%s free=%d', self.position, len(free))
 
-    def draw(self):
-        """Отрисовывает яблоко на экране."""
-        rect = pygame.Rect(self.position, (GRID_SIZE, GRID_SIZE))
-        pygame.draw.rect(screen, self.body_color, rect)
-        pygame.draw.rect(screen, BORDER_COLOR, rect, 1)
+    def draw(self, time_ms=0):
+        """Проводит блик по яблоку раз в две секунды."""
+        frame = time_ms % 2000 // 90
+        image = apple_sprite(frame if frame < 4 else 0, self.body_color)
+        screen.blit(image, self.position)
 
 
 class Snake(GameObject):
@@ -180,15 +321,21 @@ class Snake(GameObject):
                     self.positions)
         return True
 
-    def draw(self):
+    def draw(self, time_ms=0):
         """Отрисовывает змейку и затирает её след."""
         if self.last:
             last_rect = pygame.Rect(self.last, (GRID_SIZE, GRID_SIZE))
             pygame.draw.rect(screen, BOARD_BACKGROUND_COLOR, last_rect)
-        for position in self.positions:
-            rect = pygame.Rect(position, (GRID_SIZE, GRID_SIZE))
-            pygame.draw.rect(screen, self.body_color, rect)
-            pygame.draw.rect(screen, BORDER_COLOR, rect, 1)
+        blink = time_ms % 4100 >= 3980
+        tongue = (1, 3, 3, 1, 0)[min(4, time_ms % 2700 // 65)]
+        head = head_sprite(self.direction, self.length == 1, blink, tongue)
+        screen.blit(head, self.get_head_position())
+        for i, position in enumerate(self.positions[1:], 1):
+            front = neighbor_direction(position, self.positions[i - 1])
+            back = None
+            if i < len(self.positions) - 1:
+                back = neighbor_direction(position, self.positions[i + 1])
+            screen.blit(body_sprite(front, back, self.body_color), position)
 
     def reset(self):
         """Сбрасывает змейку в начальное состояние."""
@@ -262,6 +409,7 @@ class Arcade:
         self.scores = load_scores()
         self.saved = True
         self.elapsed = 0.0
+        self.animation_ms = 0
         self.result = ''
         self.new_best = False
 
@@ -269,6 +417,8 @@ class Arcade:
         """Отсчитывает время движения или паузы перед новой партией."""
         if self.state in ('play', 'over'):
             self.elapsed += delta
+        if self.state == 'play':
+            self.animation_ms += delta
         if self.state == 'over' and self.elapsed >= RESTART_DELAY:
             self.state = 'play'
             self.elapsed = 0.0
@@ -401,8 +551,8 @@ def draw_frame(game, snake, apple):
             f'Змейка | {game.player} | SCORE: {snake.score:04} '
             f'| BEST: {best:04}'
         )
-        snake.draw()
-        apple.draw()
+        snake.draw(game.animation_ms)
+        apple.draw(game.animation_ms)
         if game.state == 'pause':
             screen.fill(BOARD_BACKGROUND_COLOR, (0, 195, SCREEN_WIDTH, 90))
             draw_text('ПАУЗА', 240, GOLD, 30, scale=2)
