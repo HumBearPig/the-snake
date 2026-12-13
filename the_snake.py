@@ -70,6 +70,7 @@ FLASH = ((0, 0), (30, 153), (90, 38), (150, 255), (250, 115),
          (450, 38), (800, 0))
 
 # Настройка игрового окна:
+pygame.display.set_icon(pygame.image.load(ASSETS / 'snake.png'))
 screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), 0, 32)
 
 # Заголовок окна игрового поля:
