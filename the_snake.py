@@ -1,5 +1,7 @@
 import json
+import logging
 from functools import lru_cache
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from random import choice
 
@@ -39,6 +41,8 @@ CELLS = {(x * GRID_SIZE, y * GRID_SIZE)
 ARROWS = {pygame.K_UP: UP, pygame.K_DOWN: DOWN,
           pygame.K_LEFT: LEFT, pygame.K_RIGHT: RIGHT}
 SCORES_FILE = Path.home() / '.the_snake' / 'scores.json'
+LOG_FILE = SCORES_FILE.with_name('game.log')
+logger = logging.getLogger(__name__)
 BUTTON = pygame.Rect(200, 151, 240, 46)
 GOLD = (255, 210, 72)
 MINT = (99, 255, 143)
@@ -54,6 +58,23 @@ pygame.display.set_caption('Змейка')
 
 # Настройка времени:
 clock = pygame.time.Clock()
+
+
+def setup_logging():
+    """Ограничивает журнал текущим файлом и двумя архивными копиями."""
+    try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            LOG_FILE, maxBytes=1024 * 1024, backupCount=2, encoding='utf-8'
+        )
+    except OSError:
+        logger.warning('Не удалось открыть журнал', exc_info=True)
+        return
+    handler.setFormatter(logging.Formatter(
+        '%(asctime)s %(levelname)s %(message)s'
+    ))
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
 
 
 class GameObject:
@@ -85,6 +106,7 @@ class Apple(GameObject):
         free = CELLS.difference(occupied)
         if free:
             self.position = choice(tuple(free))
+            logger.debug('APPLE position=%s free=%d', self.position, len(free))
 
     def draw(self):
         """Отрисовывает яблоко на экране."""
@@ -136,10 +158,27 @@ class Snake(GameObject):
         self.positions.insert(0, new_head)
         if new_head == apple_position:
             self.length += 1
+            logger.info('EAT score=%d speed=%.2f', self.score,
+                        self.get_speed())
         if len(self.positions) > self.length:
             self.last = self.positions.pop()
         else:
             self.last = None
+        wrapped = (abs(head[0] - new_head[0]) > GRID_SIZE
+                   or abs(head[1] - new_head[1]) > GRID_SIZE)
+        logger.debug('%s %s -> %s direction=%s score=%d tail_removed=%s',
+                     'WRAP' if wrapped else 'MOVE', head, new_head,
+                     self.direction, self.score, self.last)
+
+    def hit_body(self):
+        """Проверяет столкновение и записывает положение тела до сброса."""
+        head = self.get_head_position()
+        if head not in self.positions[1:]:
+            return False
+        logger.info('COLLISION head=%s body_index=%d length=%d positions=%s',
+                    head, self.positions.index(head, 1), self.length,
+                    self.positions)
+        return True
 
     def draw(self):
         """Отрисовывает змейку и затирает её след."""
@@ -165,6 +204,10 @@ def handle_keys(snake, key):
     """Запоминает до двух поворотов, по одному на каждый шаг."""
     direction = ARROWS.get(key)
     current = snake.next_direction or snake.direction
+    if direction:
+        logger.debug('INPUT turn=%s current=%s next=%s queued=%s', direction,
+                     snake.direction, snake.next_direction,
+                     snake.queued_direction)
     if not direction or snake.queued_direction:
         return
     if direction == current or direction == (-current[0], -current[1]):
@@ -179,9 +222,14 @@ def load_scores():
     """Читает личные рекорды из локального файла."""
     try:
         scores = json.loads(SCORES_FILE.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        logger.info('SCORES first launch')
+        return {}
     except (OSError, ValueError):
+        logger.exception('SCORES read failed')
         return {}
     if not isinstance(scores, dict):
+        logger.warning('SCORES invalid format')
         return {}
     return {name: score for name, score in scores.items()
             if 1 <= len(name) <= 12 and type(score) is int
@@ -197,7 +245,9 @@ def save_scores(scores):
         temp.write_text(data, encoding='utf-8')
         temp.replace(SCORES_FILE)
     except (OSError, UnicodeError):
+        logger.exception('SCORES write failed')
         return False
+    logger.info('SCORES saved')
     return True
 
 
@@ -215,6 +265,15 @@ class Arcade:
         self.result = ''
         self.new_best = False
 
+    def update_timer(self, delta):
+        """Отсчитывает время движения или паузы перед новой партией."""
+        if self.state in ('play', 'over'):
+            self.elapsed += delta
+        if self.state == 'over' and self.elapsed >= RESTART_DELAY:
+            self.state = 'play'
+            self.elapsed = 0.0
+            logger.info('RESTART')
+
     def finish(self, score, won):
         """Фиксирует результат до сброса змейки."""
         self.new_best = score > self.scores.get(self.player, 0)
@@ -223,6 +282,8 @@ class Arcade:
             self.saved = save_scores(self.scores)
         self.result = f'{self.player}  /  {score:04}'
         self.state = 'win' if won else 'over'
+        logger.info('END state=%s score=%d record=%s', self.state, score,
+                    self.new_best)
         self.elapsed = 0.0
 
     def open_menu(self):
@@ -366,19 +427,19 @@ def main():
 
     while True:
         delta = clock.tick(SPEED)
-        if game.state in ('play', 'over'):
-            game.elapsed += delta
+        game.update_timer(delta)
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
+                logger.info('QUIT state=%s score=%d', game.state, snake.score)
                 get_font.cache_clear()
                 pygame.quit()
                 return
+            previous = game.state
             if game.handle_event(event, snake):
                 snake = Snake()
                 apple.randomize_position(snake.positions)
-        if game.state == 'over' and game.elapsed >= RESTART_DELAY:
-            game.state = 'play'
-            game.elapsed = 0.0
+            if previous != game.state:
+                logger.info('STATE %s -> %s', previous, game.state)
         interval = 1000 / snake.get_speed()
         if game.state == 'play' and game.elapsed >= interval:
             game.elapsed %= interval
@@ -386,7 +447,7 @@ def main():
             snake.move(apple.position)
             head = snake.get_head_position()
             won = snake.length == len(CELLS)
-            if won or head in snake.positions[1:]:
+            if won or snake.hit_body():
                 game.finish(snake.score, won)
                 snake.reset()
                 screen.fill(BOARD_BACKGROUND_COLOR)
@@ -399,4 +460,11 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    setup_logging()
+    logger.info('START grid=%dx%d pygame=%s', GRID_WIDTH, GRID_HEIGHT,
+                pygame.version.ver)
+    try:
+        main()
+    except Exception:
+        logger.exception('CRASH')
+        raise
