@@ -1,10 +1,11 @@
 import json
 import logging
 from functools import lru_cache
+from itertools import pairwise
 from logging.handlers import RotatingFileHandler
-from math import hypot
+from math import hypot, sin
 from pathlib import Path
-from random import choice
+from random import Random, choice
 
 import pygame
 
@@ -53,6 +54,20 @@ MINT = (99, 255, 143)
 WHITE = (229, 241, 255)
 PINK = (255, 94, 138)
 RESTART_DELAY = 1000
+
+ASSETS = Path(__file__).resolve().parent / 'assets'
+# Центр русла (x, y) и расстояние до берега на каждом изгибе.
+STREAM = (
+    (334, 273, 3), (354, 277, 5), (368, 281, 7), (353, 285, 8),
+    (325, 289, 11), (306, 295, 12), (317, 300, 16), (355, 305, 22),
+    (392, 312, 18), (403, 317, 16), (390, 324, 17), (369, 333, 21),
+    (369, 338, 23), (396, 347, 32), (430, 357, 40), (460, 366, 40),
+    (484, 378, 41), (488, 390, 42), (461, 403, 49), (423, 417, 64),
+    (385, 436, 86), (355, 457, 99), (378, 484, 92),
+)
+# Время с начала разряда в мс и яркость двух вспышек (0–255).
+FLASH = ((0, 0), (30, 153), (90, 38), (150, 255), (250, 115),
+         (450, 38), (800, 0))
 
 # Настройка игрового окна:
 screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), 0, 32)
@@ -218,6 +233,108 @@ def neighbor_direction(start, end):
     return DOWN if dy == GRID_SIZE else UP
 
 
+def load_image(name):
+    """Загружает фон или карту света в формате игрового окна."""
+    return pygame.image.load(ASSETS / name).convert()
+
+
+class Jungle:
+    """Рисует три сцены по игровому времени, которое замирает на паузе."""
+
+    def __init__(self):
+        self.amber = load_image('amber.png')
+        self.sunlight = load_image('sunlight.png')
+        # На тёмных силуэтах переднего плана лучи почти не видны.
+        self.canopy = self.amber.copy()
+        self.canopy.blit(self.amber, (0, 0),
+                         special_flags=pygame.BLEND_RGB_ADD)
+        self.teal = load_image('teal.png')
+        self.indigo = load_image('indigo.png')
+        self.flashes = []
+        for number in range(1, 4):
+            lit = self.indigo.copy()
+            lit.blit(load_image(f'flash{number}.png'), (0, 0),
+                     special_flags=pygame.BLEND_RGB_ADD)
+            self.flashes.append(lit)
+
+        # Отдельный генератор не влияет на появление яблок.
+        water = Random(42)
+        self.ripples = [
+            (water.uniform(0, len(STREAM) - 1), water.uniform(-0.8, 0.8),
+             water.uniform(1.2, 2.0)) for _ in range(170)
+        ]
+        self.frame = pygame.Surface(screen.get_size()).convert()
+        self.scenes = ((self.sun, 85), (self.stream, 85), (self.storm, 1))
+        self.index = 0
+        self.start_ms = 0
+        self.next_frame = 0
+
+    def switch(self, time_ms):
+        """Переключает фон, начиная его анимацию с первого кадра."""
+        self.index = (self.index + 1) % len(self.scenes)
+        self.start_ms = time_ms
+        self.next_frame = time_ms
+
+    def draw(self, time_ms):
+        """Обновляет медленные сцены реже, чем короткие вспышки."""
+        if time_ms >= self.next_frame:
+            render, interval = self.scenes[self.index]
+            render(time_ms - self.start_ms)
+            self.next_frame = time_ms + interval
+        screen.blit(self.frame, (0, 0))
+
+    def sun(self, time_ms):
+        """Меняет наклон лучей и положение пятен света под кронами."""
+        angle = sin(time_ms / 5300)
+        width = round(SCREEN_WIDTH * (1 + 0.22 * angle))
+        rays = pygame.transform.smoothscale(
+            self.sunlight, (width, SCREEN_HEIGHT)
+        )
+        # Просвет в кроне остаётся на месте, тени на земле смещаются.
+        offset = round(0.86 * (SCREEN_WIDTH - width))
+        rays.set_alpha(round(205 + 50 * sin(time_ms / 2100)))
+        self.frame.fill(BOARD_BACKGROUND_COLOR)
+        self.frame.blit(rays, (offset, 0))
+        self.frame.blit(self.canopy, (0, 0),
+                        special_flags=pygame.BLEND_RGB_MULT)
+        self.frame.blit(self.amber, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+
+    def stream(self, time_ms):
+        """Ведёт блики от истока к переднему плану между берегами."""
+        self.frame.fill(BOARD_BACKGROUND_COLOR)
+        seconds = time_ms / 1000
+        for start, side, speed in self.ripples:
+            distance = (start + seconds * speed) % (len(STREAM) - 1)
+            i = int(distance)
+            x, y, radius = (
+                pygame.math.lerp(a, b, distance - i)
+                for a, b in zip(STREAM[i], STREAM[i + 1])
+            )
+            x += side * radius
+            shine = (1 + sin(distance * 2 + side * 19)) / 2
+            width = round(2 + radius * (0.12 + 0.19 * shine))
+            light = round(5 + 13 * shine)
+            ripple = pygame.Rect(0, 0, width, 1 + round(radius / 32))
+            ripple.center = x, y
+            pygame.draw.ellipse(self.frame, (3, light, light), ripple)
+            if shine > 0.7:
+                color = (light, light * 2, light * 2)
+                self.frame.fill(color, (x - width / 4, y, width / 2, 1))
+        self.frame.blit(self.teal, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+
+    def storm(self, time_ms):
+        """Показывает первый разряд через полторы секунды, затем раз в 8 с."""
+        self.frame.blit(self.indigo, (0, 0))
+        number, phase = divmod(time_ms - 1500, 8000)
+        for (start, low), (end, high) in pairwise(FLASH):
+            if start <= phase < end:
+                ratio = (phase - start) / (end - start)
+                flash = self.flashes[number % len(self.flashes)]
+                flash.set_alpha(round(pygame.math.lerp(low, high, ratio)))
+                self.frame.blit(flash, (0, 0))
+                break
+
+
 class GameObject:
     """Базовый класс для игровых объектов."""
 
@@ -267,6 +384,7 @@ class Snake(GameObject):
         self.next_direction: tuple[int, int] | None = None
         self.queued_direction: tuple[int, int] | None = None
         self.last: tuple[int, int] | None = None
+        self.layer = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
 
     @property
     def score(self):
@@ -321,21 +439,28 @@ class Snake(GameObject):
                     self.positions)
         return True
 
+    def draw_segment(self, image, position):
+        """Заменяет сегмент целиком, включая прозрачные углы спрайта."""
+        self.layer.fill((0, 0, 0, 0), image.get_rect(topleft=position))
+        self.layer.blit(image, position)
+
     def draw(self, time_ms=0):
-        """Отрисовывает змейку и затирает её след."""
+        """Открывает фон за хвостом и рисует змейку на прозрачном слое."""
         if self.last:
             last_rect = pygame.Rect(self.last, (GRID_SIZE, GRID_SIZE))
-            pygame.draw.rect(screen, BOARD_BACKGROUND_COLOR, last_rect)
+            self.layer.fill((0, 0, 0, 0), last_rect)
         blink = time_ms % 4100 >= 3980
         tongue = (1, 3, 3, 1, 0)[min(4, time_ms % 2700 // 65)]
         head = head_sprite(self.direction, self.length == 1, blink, tongue)
-        screen.blit(head, self.get_head_position())
+        self.draw_segment(head, self.get_head_position())
         for i, position in enumerate(self.positions[1:], 1):
             front = neighbor_direction(position, self.positions[i - 1])
             back = None
             if i < len(self.positions) - 1:
                 back = neighbor_direction(position, self.positions[i + 1])
-            screen.blit(body_sprite(front, back, self.body_color), position)
+            image = body_sprite(front, back, self.body_color)
+            self.draw_segment(image, position)
+        screen.blit(self.layer, (0, 0))
 
     def reset(self):
         """Сбрасывает змейку в начальное состояние."""
@@ -345,6 +470,7 @@ class Snake(GameObject):
         self.next_direction = None
         self.queued_direction = None
         self.last = None
+        self.layer.fill((0, 0, 0, 0))
 
 
 def handle_keys(snake, key):
@@ -410,6 +536,7 @@ class Arcade:
         self.saved = True
         self.elapsed = 0.0
         self.animation_ms = 0
+        self.jungle = Jungle()
         self.result = ''
         self.new_best = False
 
@@ -480,6 +607,8 @@ class Arcade:
         elif event.type == pygame.KEYDOWN and self.state != 'over':
             if event.key == pygame.K_PAUSE:
                 self.state = 'pause' if self.state == 'play' else 'play'
+            elif event.key == pygame.K_F2 and self.state == 'play':
+                self.jungle.switch(self.animation_ms)
             elif self.state == 'play':
                 handle_keys(snake, event.key)
         return False
@@ -544,8 +673,8 @@ def draw_menu(game):
 
 def draw_frame(game, snake, apple):
     """Обновляет заголовок и содержимое окна без перекрытия поля счётом."""
-    screen.fill(BOARD_BACKGROUND_COLOR)
     if game.state in ('play', 'pause'):
+        game.jungle.draw(game.animation_ms)
         best = game.scores.get(game.player, 0)
         pygame.display.set_caption(
             f'Змейка | {game.player} | SCORE: {snake.score:04} '
@@ -556,7 +685,9 @@ def draw_frame(game, snake, apple):
         if game.state == 'pause':
             screen.fill(BOARD_BACKGROUND_COLOR, (0, 195, SCREEN_WIDTH, 90))
             draw_text('ПАУЗА', 240, GOLD, 30, scale=2)
-    elif game.state == 'over':
+        return
+    screen.fill(BOARD_BACKGROUND_COLOR)
+    if game.state == 'over':
         draw_text('GAME OVER', 185, PINK, 29, scale=3)
         draw_text(game.result, 250, WHITE, 32)
         if game.new_best:
