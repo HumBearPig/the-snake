@@ -65,6 +65,7 @@ ARROWS = {
     pygame.K_RIGHT: RIGHT,
 }
 SCORES_FILE = Path.home() / '.the_snake' / 'scores.json'
+PLAYER_FILE = SCORES_FILE.with_name('player.txt')
 LOG_FILE = SCORES_FILE.with_name('game.log')
 logger = logging.getLogger(__name__)
 BUTTON = pygame.Rect(200, 151, 240, 46)
@@ -73,6 +74,7 @@ MINT = (99, 255, 143)
 WHITE = (229, 241, 255)
 PINK = (255, 94, 138)
 RESTART_DELAY = 1000
+GAME_OVER_FADE_MS = 300
 MAX_NAME_LENGTH = 12
 
 ASSETS = Path(__file__).resolve().parent / 'assets'
@@ -608,6 +610,35 @@ def is_name_character(char):
     return char.isalnum() or char == '_'
 
 
+def is_valid_name(name):
+    """Проверяет длину и символы сохранённого имени."""
+    return (
+        1 <= len(name) <= MAX_NAME_LENGTH
+        and all(is_name_character(char) for char in name)
+    )
+
+
+def load_player_name():
+    """Возвращает последнее подтверждённое имя или пустую строку."""
+    try:
+        name = PLAYER_FILE.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return ''
+    except (OSError, UnicodeError):
+        logger.warning('Не удалось прочитать имя игрока')
+        return ''
+    return name if is_valid_name(name) else ''
+
+
+def save_player_name(name):
+    """Запоминает имя игрока независимо от набранных очков."""
+    try:
+        PLAYER_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PLAYER_FILE.write_text(name, encoding='utf-8')
+    except (OSError, UnicodeError):
+        logger.warning('Не удалось сохранить имя игрока')
+
+
 def load_scores():
     """Читает личные рекорды из локального файла."""
     try:
@@ -624,8 +655,7 @@ def load_scores():
     return {
         name: score
         for name, score in scores.items()
-        if 1 <= len(name) <= MAX_NAME_LENGTH
-        and all(is_name_character(char) for char in name)
+        if is_valid_name(name)
         and type(score) is int
         and 0 < score < len(CELLS)
     }
@@ -653,7 +683,7 @@ class Arcade:
         """Готовит главное меню и загружает рекорды игроков."""
         self.state = 'menu'
         self.resume: str | None = None
-        self.player = ''
+        self.player = load_player_name()
         self.name = ''
         self.scores = load_scores()
         self.saved = True
@@ -663,6 +693,7 @@ class Arcade:
         self.result = ''
         self.new_best = False
         self.caption = ''
+        self.restart_state = 'play'
 
     def set_caption(self, caption):
         """Обновляет заголовок окна при изменении текста."""
@@ -677,7 +708,7 @@ class Arcade:
         if self.state == 'play':
             self.animation_ms += delta
         if self.state == 'over' and self.elapsed >= RESTART_DELAY:
-            self.state = 'play'
+            self.state = self.restart_state
             self.elapsed = 0.0
             logger.info('RESTART')
 
@@ -689,6 +720,7 @@ class Arcade:
             self.saved = save_scores(self.scores)
         self.result = f'{self.player}  /  {score:04}'
         self.state = 'win' if won else 'over'
+        self.restart_state = 'play'
         logger.info('END state=%s score=%d record=%s', self.state, score,
                     self.new_best)
         self.elapsed = 0.0
@@ -702,6 +734,13 @@ class Arcade:
             if self.state in ('play', 'pause'):
                 self.resume = self.state
             self.state = 'menu'
+
+    def lose_focus(self):
+        """Ставит на паузу текущую партию или следующую после поражения."""
+        if self.state == 'play':
+            self.state = 'pause'
+        elif self.state == 'over':
+            self.restart_state = 'pause'
 
     def menu_event(self, event):
         """Редактирует имя и сообщает о нажатии кнопки меню."""
@@ -719,21 +758,31 @@ class Arcade:
             return event.button == 1 and BUTTON.collidepoint(event.pos)
         return False
 
+    def start_game(self):
+        """Открывает ввод имени или начинает партию после подтверждения."""
+        if self.state != 'name':
+            self.name = self.player
+            self.state = 'name'
+            return False
+        if not self.name:
+            return False
+        if self.player != self.name:
+            self.player = self.name
+            save_player_name(self.player)
+        self.resume = None
+        self.state = 'play'
+        self.elapsed = 0.0
+        return True
+
     def handle_event(self, event, snake):
         """Обрабатывает событие и сообщает о начале партии."""
-        if event.type == pygame.KEYDOWN and event.key == pygame.K_HOME:
+        if event.type in (pygame.WINDOWFOCUSLOST, pygame.WINDOWMINIMIZED):
+            self.lose_focus()
+        elif event.type == pygame.KEYDOWN and event.key == pygame.K_HOME:
             self.open_menu()
         elif self.state in ('menu', 'name', 'win'):
             if self.menu_event(event):
-                if self.state != 'name':
-                    self.name = self.player
-                    self.state = 'name'
-                elif self.name:
-                    self.player = self.name
-                    self.resume = None
-                    self.state = 'play'
-                    self.elapsed = 0.0
-                    return True
+                return self.start_game()
         elif event.type == pygame.KEYDOWN and self.state != 'over':
             if event.key == pygame.K_PAUSE:
                 self.state = 'pause' if self.state == 'play' else 'play'
@@ -820,11 +869,14 @@ def draw_frame(game, snake, apple):
         apple.draw(game.animation_ms)
         if game.state == 'pause':
             screen.fill(BOARD_BACKGROUND_COLOR, (0, 195, SCREEN_WIDTH, 90))
-            draw_text('ПАУЗА', 240, GOLD, 30, scale=2)
+            draw_text('ПАУЗА', 225, GOLD, 30, scale=2)
+            draw_text('PAUSE  /  Продолжить', 264, MINT)
         return
     screen.fill(BOARD_BACKGROUND_COLOR)
     if game.state == 'over':
-        draw_text('GAME OVER', 185, PINK, 29, scale=3)
+        progress = min(1.0, game.elapsed / GAME_OVER_FADE_MS)
+        color = pygame.Color(BOARD_BACKGROUND_COLOR).lerp(PINK, progress)
+        draw_text('GAME OVER', 185, color, 29, scale=3)
         draw_text(game.result, 250, WHITE, 32)
         if game.new_best:
             draw_text('ЛИЧНЫЙ РЕКОРД!', 295, GOLD)
@@ -845,7 +897,7 @@ def main():
 
     while True:
         delta = clock.tick(SPEED)
-        game.update_timer(delta)
+        frame_state = game.state
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 logger.info('QUIT state=%s score=%d', game.state, snake.score)
@@ -858,6 +910,9 @@ def main():
                 apple.randomize_position(snake.positions)
             if previous != game.state:
                 logger.info('STATE %s -> %s', previous, game.state)
+        # При сворачивании окна и возврате пропускаем задержку кадра.
+        if game.state == frame_state:
+            game.update_timer(delta)
         interval = 1000 / snake.get_speed()
         if game.state == 'play' and game.elapsed >= interval:
             game.elapsed %= interval
