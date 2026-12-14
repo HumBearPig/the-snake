@@ -9,42 +9,55 @@ from random import Random, choice
 
 import pygame
 
-# Константы для размеров поля и сетки:
+# Размеры игрового поля и сетки.
 SCREEN_WIDTH, SCREEN_HEIGHT = 640, 480
 GRID_SIZE = 20
 GRID_WIDTH = SCREEN_WIDTH // GRID_SIZE
 GRID_HEIGHT = SCREEN_HEIGHT // GRID_SIZE
 
-# Направления движения:
+# Направления движения.
 UP = (0, -1)
 DOWN = (0, 1)
 LEFT = (-1, 0)
 RIGHT = (1, 0)
 
-# Цвет фона - черный:
+# Чёрный цвет фона.
 BOARD_BACKGROUND_COLOR = (0, 0, 0)
 
-# Цвет границы ячейки
+# Цвет границы ячейки.
 BORDER_COLOR = (93, 216, 228)
 
-# Цвет яблока
+# Цвет яблока.
 APPLE_COLOR = (255, 48, 56)
 
-# Цвет змейки
+# Цвет змейки.
 SNAKE_COLOR = (66, 214, 50)
-SCALES = ('#084522', '#13762D', '#24A832', SNAKE_COLOR,
-          '#82F542', '#C6FF83')
+SCALES = (
+    '#084522',
+    '#13762D',
+    '#24A832',
+    SNAKE_COLOR,
+    '#82F542',
+    '#C6FF83',
+)
 ANGLES = {RIGHT: 0, UP: 90, LEFT: 180, DOWN: 270}
 
-# Частота кадров и скорость движения в клетках за секунду:
+# Частота кадров и скорость движения в клетках за секунду.
 SPEED = 60
 START_SPEED = 2
 MAX_SPEED = 8
 SPEED_FACTOR = 20
-CELLS = {(x * GRID_SIZE, y * GRID_SIZE)
-         for x in range(GRID_WIDTH) for y in range(GRID_HEIGHT)}
-ARROWS = {pygame.K_UP: UP, pygame.K_DOWN: DOWN,
-          pygame.K_LEFT: LEFT, pygame.K_RIGHT: RIGHT}
+CELLS = {
+    (column * GRID_SIZE, row * GRID_SIZE)
+    for column in range(GRID_WIDTH)
+    for row in range(GRID_HEIGHT)
+}
+ARROWS = {
+    pygame.K_UP: UP,
+    pygame.K_DOWN: DOWN,
+    pygame.K_LEFT: LEFT,
+    pygame.K_RIGHT: RIGHT,
+}
 SCORES_FILE = Path.home() / '.the_snake' / 'scores.json'
 LOG_FILE = SCORES_FILE.with_name('game.log')
 logger = logging.getLogger(__name__)
@@ -66,17 +79,19 @@ STREAM = (
     (385, 436, 86), (355, 457, 99), (378, 484, 92),
 )
 # Время с начала разряда в мс и яркость двух вспышек (0–255).
-FLASH = ((0, 0), (30, 153), (90, 38), (150, 255), (250, 115),
-         (450, 38), (800, 0))
+FLASH = (
+    (0, 0), (30, 153), (90, 38), (150, 255),
+    (250, 115), (450, 38), (800, 0),
+)
 
-# Настройка игрового окна:
+# Настройка игрового окна.
 pygame.display.set_icon(pygame.image.load(ASSETS / 'snake.png'))
 screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), 0, 32)
 
-# Заголовок окна игрового поля:
+# Заголовок игрового окна.
 pygame.display.set_caption('Змейка')
 
-# Настройка времени:
+# Настройка игровых часов.
 clock = pygame.time.Clock()
 
 
@@ -100,18 +115,20 @@ def setup_logging():
 def pixel_art(rows, palette):
     """Собирает прозрачный спрайт из рядов пикселей."""
     image = pygame.Surface((20, 20), pygame.SRCALPHA)
-    for y, row in enumerate(rows):
-        for x, pixel in enumerate(row):
+    for pixel_y, row in enumerate(rows):
+        for pixel_x, pixel in enumerate(row):
             if pixel != '.':
-                image.set_at((x, y), palette[int(pixel)])
+                image.set_at((pixel_x, pixel_y), palette[int(pixel)])
     return image
 
 
 @lru_cache
 def apple_sprite(frame, color):
     """Рисует яблоко с листом и движущимся бликом."""
-    palette = ('#670F28', '#A5122F', '#D61F35', color, '#FF7770',
-               '#FFF1D6', '#A66937', '#5C3521', '#37AE32', '#ACF64E')
+    palette = (
+        '#670F28', '#A5122F', '#D61F35', color, '#FF7770',
+        '#FFF1D6', '#A66937', '#5C3521', '#37AE32', '#ACF64E',
+    )
     image = pixel_art((
         '.......76....88888',
         '........76..89998',
@@ -134,16 +151,16 @@ def apple_sprite(frame, color):
         '....011100001110',
         '.....000....000',
     ), palette)
-    x = (4, 5, 6, 5)[frame]
-    image.fill(palette[5], (x, 7, 3, 2))
-    image.fill(palette[5], (x - 1, 9, 2, 2))
+    highlight_x = (4, 5, 6, 5)[frame]
+    image.fill(palette[5], (highlight_x, 7, 3, 2))
+    image.fill(palette[5], (highlight_x - 1, 9, 2, 2))
     if frame == 2:
-        image.fill(palette[5], (x + 1, 6, 1, 4))
+        image.fill(palette[5], (highlight_x + 1, 6, 1, 4))
     return pygame.transform.scale(image, (GRID_SIZE, GRID_SIZE))
 
 
 @lru_cache
-def head_sprite(direction, single, blink, tongue):
+def head_sprite(direction, is_single, blink, tongue):
     """Поворачивает голову с нужным кадром глаз и язычка."""
     image = pixel_art((
         '.....0000000',
@@ -167,17 +184,17 @@ def head_sprite(direction, single, blink, tongue):
         '...0011111100',
         '.....0000000',
     ), SCALES)
-    if single:
+    if is_single:
         image.fill((0, 0, 0, 0), (0, 0, 1, 20))
     else:
         image.fill(SCALES[3], (0, 5, 2, 10))
-    for y in (5, 14):
-        image.fill('#101820', (8, y, 6, 1))
+    for eye_y in (5, 14):
+        image.fill('#101820', (8, eye_y, 6, 1))
         if not blink:
-            pygame.draw.rect(image, '#101820', (8, y - 3, 6, 6),
+            pygame.draw.rect(image, '#101820', (8, eye_y - 3, 6, 6),
                              border_radius=2)
-            image.fill('#FFFFFF', (9, y - 2, 4, 4))
-            image.fill('#101820', (11, y - 1, 2, 3))
+            image.fill('#FFFFFF', (9, eye_y - 2, 4, 4))
+            image.fill('#101820', (11, eye_y - 1, 2, 3))
     if tongue:
         image.fill(PINK, (16, 9, tongue, 2))
         image.set_at((16 + tongue, 8), PINK)
@@ -188,15 +205,15 @@ def head_sprite(direction, single, blink, tongue):
 
 def draw_corner(image, front, back, gradient):
     """Рисует четверть кольца с градиентом прямого сегмента."""
-    cx = 20 if RIGHT in (front, back) else 0
-    cy = 20 if DOWN in (front, back) else 0
-    if not cy:
+    center_x = 20 if RIGHT in (front, back) else 0
+    center_y = 20 if DOWN in (front, back) else 0
+    if not center_y:
         gradient = gradient[::-1]
-    for y in range(20):
-        for x in range(20):
-            radius = hypot(x + 0.5 - cx, y + 0.5 - cy)
+    for pixel_y in range(20):
+        for pixel_x in range(20):
+            radius = hypot(pixel_x + 0.5 - center_x, pixel_y + 0.5 - center_y)
             if 2 <= radius < 18:
-                image.set_at((x, y), gradient[17 - int(radius)])
+                image.set_at((pixel_x, pixel_y), gradient[17 - int(radius)])
 
 
 @lru_cache
@@ -204,18 +221,20 @@ def body_sprite(front, back, color):
     """Создаёт прямой сегмент, изгиб или заострённый кончик хвоста."""
     image = pygame.Surface((20, 20), pygame.SRCALPHA)
     palette = (*SCALES[:3], color, *SCALES[4:])
-    gradient = [palette[int(i)] for i in '0454433333322210']
+    gradient = [
+        palette[int(color_index)] for color_index in '0454433333322210'
+    ]
     if back is None:
-        for x in range(20):
-            height = 1 + x * 7 // 19
-            for y in range(10 - height, 10 + height):
-                shade = (y + height - 10) * 8 // height
-                image.set_at((x, y), gradient[shade])
+        for pixel_x in range(20):
+            height = 1 + pixel_x * 7 // 19
+            for pixel_y in range(10 - height, 10 + height):
+                shade = (pixel_y + height - 10) * 8 // height
+                image.set_at((pixel_x, pixel_y), gradient[shade])
         image = pygame.transform.rotate(image, ANGLES[front])
     elif front == (-back[0], -back[1]):
-        for y, shade in enumerate(gradient, 2):
-            inset = max(0, 5 - y, y - 14)
-            image.fill(shade, (inset, y, 20 - 2 * inset, 1))
+        for row, shade in enumerate(gradient, 2):
+            inset = max(0, 5 - row, row - 14)
+            image.fill(shade, (inset, row, 20 - 2 * inset, 1))
         image.fill(palette[1], (0, 5, 1, 10))
         image.fill(palette[5], (4, 5, 5, 1))
         if front[1]:
@@ -227,11 +246,11 @@ def body_sprite(front, back, color):
 
 def neighbor_direction(start, end):
     """Определяет направление к соседу с учётом перехода через край."""
-    dx = (end[0] - start[0]) % SCREEN_WIDTH
-    dy = (end[1] - start[1]) % SCREEN_HEIGHT
-    if dx:
-        return RIGHT if dx == GRID_SIZE else LEFT
-    return DOWN if dy == GRID_SIZE else UP
+    delta_x = (end[0] - start[0]) % SCREEN_WIDTH
+    delta_y = (end[1] - start[1]) % SCREEN_HEIGHT
+    if delta_x:
+        return RIGHT if delta_x == GRID_SIZE else LEFT
+    return DOWN if delta_y == GRID_SIZE else UP
 
 
 def load_image(name):
@@ -240,9 +259,10 @@ def load_image(name):
 
 
 class Jungle:
-    """Рисует три сцены по игровому времени, которое замирает на паузе."""
+    """Рисует три фоновые сцены по игровому времени."""
 
     def __init__(self):
+        """Загружает фоны и готовит кадры молний и блики на воде."""
         self.amber = load_image('amber.png')
         self.sunlight = load_image('sunlight.png')
         # На тёмных силуэтах переднего плана лучи почти не видны.
@@ -253,16 +273,22 @@ class Jungle:
         self.indigo = load_image('indigo.png')
         self.flashes = []
         for number in range(1, 4):
-            lit = self.indigo.copy()
-            lit.blit(load_image(f'flash{number}.png'), (0, 0),
-                     special_flags=pygame.BLEND_RGB_ADD)
-            self.flashes.append(lit)
+            lit_background = self.indigo.copy()
+            lit_background.blit(
+                load_image(f'flash{number}.png'), (0, 0),
+                special_flags=pygame.BLEND_RGB_ADD
+            )
+            self.flashes.append(lit_background)
 
         # Отдельный генератор не влияет на появление яблок.
         water = Random(42)
         self.ripples = [
-            (water.uniform(0, len(STREAM) - 1), water.uniform(-0.8, 0.8),
-             water.uniform(1.2, 2.0)) for _ in range(170)
+            (
+                water.uniform(0, len(STREAM) - 1),
+                water.uniform(-0.8, 0.8),
+                water.uniform(1.2, 2.0),
+            )
+            for _ in range(170)
         ]
         self.frame = pygame.Surface(screen.get_size()).convert()
         self.scenes = ((self.sun, 85), (self.stream, 85), (self.storm, 1))
@@ -306,25 +332,30 @@ class Jungle:
         seconds = time_ms / 1000
         for start, side, speed in self.ripples:
             distance = (start + seconds * speed) % (len(STREAM) - 1)
-            i = int(distance)
-            x, y, radius = (
-                pygame.math.lerp(a, b, distance - i)
-                for a, b in zip(STREAM[i], STREAM[i + 1])
+            segment_index = int(distance)
+            segment_start = STREAM[segment_index]
+            segment_end = STREAM[segment_index + 1]
+            progress = distance - segment_index
+            ripple_x, ripple_y, radius = (
+                pygame.math.lerp(start_value, end_value, progress)
+                for start_value, end_value in zip(segment_start, segment_end)
             )
-            x += side * radius
+            ripple_x += side * radius
             shine = (1 + sin(distance * 2 + side * 19)) / 2
             width = round(2 + radius * (0.12 + 0.19 * shine))
             light = round(5 + 13 * shine)
             ripple = pygame.Rect(0, 0, width, 1 + round(radius / 32))
-            ripple.center = x, y
+            ripple.center = ripple_x, ripple_y
             pygame.draw.ellipse(self.frame, (3, light, light), ripple)
             if shine > 0.7:
                 color = (light, light * 2, light * 2)
-                self.frame.fill(color, (x - width / 4, y, width / 2, 1))
+                self.frame.fill(
+                    color, (ripple_x - width / 4, ripple_y, width / 2, 1)
+                )
         self.frame.blit(self.teal, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
 
     def storm(self, time_ms):
-        """Показывает первый разряд через полторы секунды, затем раз в 8 с."""
+        """Показывает молнию через 1,5 с, затем каждые 8 с."""
         self.frame.blit(self.indigo, (0, 0))
         number, phase = divmod(time_ms - 1500, 8000)
         for (start, low), (end, high) in pairwise(FLASH):
@@ -343,6 +374,7 @@ class GameObject:
             self,
             body_color: tuple[int, int, int] = BOARD_BACKGROUND_COLOR
     ):
+        """Задаёт цвет и помещает объект в центр поля."""
         self.position: tuple[int, int] = (
             SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2
         )
@@ -354,18 +386,21 @@ class GameObject:
 
 
 class Apple(GameObject):
-    """Класс яблока."""
+    """Яблоко, которое появляется в свободной клетке поля."""
 
-    def __init__(self, occupied=()):
+    def __init__(self, occupied_cells=()):
+        """Задаёт цвет и начальное положение яблока."""
         super().__init__(APPLE_COLOR)
-        self.randomize_position(occupied)
+        self.randomize_position(occupied_cells)
 
-    def randomize_position(self, occupied=()):
+    def randomize_position(self, occupied_cells=()):
         """Выбирает свободную клетку, если поле ещё не заполнено."""
-        free = CELLS.difference(occupied)
-        if free:
-            self.position = choice(tuple(free))
-            logger.debug('APPLE position=%s free=%d', self.position, len(free))
+        free_cells = CELLS.difference(occupied_cells)
+        if free_cells:
+            self.position = choice(tuple(free_cells))
+            logger.debug(
+                'APPLE position=%s free=%d', self.position, len(free_cells)
+            )
 
     def draw(self, time_ms=0):
         """Проводит блик по яблоку раз в две секунды."""
@@ -375,9 +410,10 @@ class Apple(GameObject):
 
 
 class Snake(GameObject):
-    """Класс змейки."""
+    """Змейка, которая растёт после каждого съеденного яблока."""
 
     def __init__(self):
+        """Создаёт змейку из одной клетки и слой для её отрисовки."""
         super().__init__(SNAKE_COLOR)
         self.length = 1
         self.positions: list[tuple[int, int]] = [self.position]
@@ -431,7 +467,7 @@ class Snake(GameObject):
                      self.direction, self.score, self.last)
 
     def hit_body(self):
-        """Проверяет столкновение и записывает положение тела до сброса."""
+        """Проверяет столкновение змейки с собой."""
         head = self.get_head_position()
         if head not in self.positions[1:]:
             return False
@@ -446,7 +482,7 @@ class Snake(GameObject):
         self.layer.blit(image, position)
 
     def draw(self, time_ms=0):
-        """Открывает фон за хвостом и рисует змейку на прозрачном слое."""
+        """Стирает след хвоста и рисует змейку на прозрачном слое."""
         if self.last:
             last_rect = pygame.Rect(self.last, (GRID_SIZE, GRID_SIZE))
             self.layer.fill((0, 0, 0, 0), last_rect)
@@ -454,11 +490,11 @@ class Snake(GameObject):
         tongue = (1, 3, 3, 1, 0)[min(4, time_ms % 2700 // 65)]
         head = head_sprite(self.direction, self.length == 1, blink, tongue)
         self.draw_segment(head, self.get_head_position())
-        for i, position in enumerate(self.positions[1:], 1):
-            front = neighbor_direction(position, self.positions[i - 1])
+        for index, position in enumerate(self.positions[1:], 1):
+            front = neighbor_direction(position, self.positions[index - 1])
             back = None
-            if i < len(self.positions) - 1:
-                back = neighbor_direction(position, self.positions[i + 1])
+            if index < len(self.positions) - 1:
+                back = neighbor_direction(position, self.positions[index + 1])
             image = body_sprite(front, back, self.body_color)
             self.draw_segment(image, position)
         screen.blit(self.layer, (0, 0))
@@ -505,9 +541,13 @@ def load_scores():
     if not isinstance(scores, dict):
         logger.warning('SCORES invalid format')
         return {}
-    return {name: score for name, score in scores.items()
-            if 1 <= len(name) <= 12 and type(score) is int
-            and 0 < score < len(CELLS)}
+    return {
+        name: score
+        for name, score in scores.items()
+        if 1 <= len(name) <= 12
+        and type(score) is int
+        and 0 < score < len(CELLS)
+    }
 
 
 def save_scores(scores):
@@ -515,9 +555,9 @@ def save_scores(scores):
     try:
         SCORES_FILE.parent.mkdir(parents=True, exist_ok=True)
         data = json.dumps(scores, ensure_ascii=False, indent=2)
-        temp = SCORES_FILE.with_suffix('.tmp')
-        temp.write_text(data, encoding='utf-8')
-        temp.replace(SCORES_FILE)
+        temp_file = SCORES_FILE.with_suffix('.tmp')
+        temp_file.write_text(data, encoding='utf-8')
+        temp_file.replace(SCORES_FILE)
     except (OSError, UnicodeError):
         logger.exception('SCORES write failed')
         return False
@@ -529,6 +569,7 @@ class Arcade:
     """Хранит состояние экранов, имя игрока и таблицу рекордов."""
 
     def __init__(self):
+        """Готовит главное меню и загружает рекорды игроков."""
         self.state = 'menu'
         self.resume: str | None = None
         self.player = ''
@@ -591,7 +632,7 @@ class Arcade:
         return False
 
     def handle_event(self, event, snake):
-        """Обрабатывает одно событие и сообщает о старте новой партии."""
+        """Обрабатывает событие и сообщает о начале партии."""
         if event.type == pygame.KEYDOWN and event.key == pygame.K_HOME:
             self.open_menu()
         elif self.state in ('menu', 'name', 'win'):
@@ -621,12 +662,15 @@ def get_font(size):
     return pygame.font.Font(None, size)
 
 
-def draw_text(text, y, color=WHITE, size=24, x=SCREEN_WIDTH // 2, scale=1):
+def draw_text(
+        text, center_y, color=WHITE, size=24, center_x=SCREEN_WIDTH // 2,
+        scale=1
+):
     """Рисует надпись по центру с пиксельным масштабированием."""
     image = get_font(size).render(text, False, color)
     if scale > 1:
         image = pygame.transform.scale_by(image, scale)
-    screen.blit(image, image.get_rect(center=(x, y)))
+    screen.blit(image, image.get_rect(center=(center_x, center_y)))
 
 
 def draw_menu(game):
@@ -655,13 +699,16 @@ def draw_menu(game):
         draw_text('ENTER  /  Старт      ESC  /  Назад', 440, MINT)
         return
     draw_text('ЛУЧШИЕ ИГРОКИ', 235, BORDER_COLOR, 26)
-    leaders = sorted(game.scores, key=lambda n: (-game.scores[n], n))
-    for i, name in enumerate(leaders[:5]):
-        color = GOLD if i == 0 else WHITE
-        y = 267 + i * 28
-        draw_text(f'{i + 1:02}', y, color, 24, 163)
-        draw_text(name, y, color)
-        draw_text(f'{game.scores[name]:04}', y, color, 24, 477)
+    leaders = sorted(
+        game.scores,
+        key=lambda player_name: (-game.scores[player_name], player_name)
+    )
+    for index, name in enumerate(leaders[:5]):
+        color = GOLD if index == 0 else WHITE
+        row_y = 267 + index * 28
+        draw_text(f'{index + 1:02}', row_y, color, 24, 163)
+        draw_text(name, row_y, color)
+        draw_text(f'{game.scores[name]:04}', row_y, color, 24, 477)
     if not leaders:
         draw_text('Поставьте первый рекорд!', 315)
     if game.result:
@@ -673,7 +720,7 @@ def draw_menu(game):
 
 
 def draw_frame(game, snake, apple):
-    """Обновляет заголовок и содержимое окна без перекрытия поля счётом."""
+    """Обновляет кадр и выводит счёт в заголовке окна."""
     if game.state in ('play', 'pause'):
         game.jungle.draw(game.animation_ms)
         best = game.scores.get(game.player, 0)
