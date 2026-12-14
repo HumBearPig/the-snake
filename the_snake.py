@@ -1,5 +1,6 @@
 import json
 import logging
+import sys
 from functools import lru_cache
 from itertools import pairwise
 from logging.handlers import RotatingFileHandler
@@ -14,6 +15,11 @@ SCREEN_WIDTH, SCREEN_HEIGHT = 640, 480
 GRID_SIZE = 20
 GRID_WIDTH = SCREEN_WIDTH // GRID_SIZE
 GRID_HEIGHT = SCREEN_HEIGHT // GRID_SIZE
+BOARD_WIDTH = GRID_WIDTH * GRID_SIZE
+BOARD_HEIGHT = GRID_HEIGHT * GRID_SIZE
+
+# Разрешение исходного рисунка до масштабирования под клетку.
+SPRITE_SIZE = 20
 
 # Направления движения.
 UP = (0, -1)
@@ -67,8 +73,11 @@ MINT = (99, 255, 143)
 WHITE = (229, 241, 255)
 PINK = (255, 94, 138)
 RESTART_DELAY = 1000
+MAX_NAME_LENGTH = 12
 
 ASSETS = Path(__file__).resolve().parent / 'assets'
+SCENE_INTERVAL = 85
+FLASH_PERIOD = 8000
 # Центр русла (x, y) и расстояние до берега на каждом изгибе.
 STREAM = (
     (334, 273, 3), (354, 277, 5), (368, 281, 7), (353, 285, 8),
@@ -85,7 +94,6 @@ FLASH = (
 )
 
 # Настройка игрового окна.
-pygame.display.set_icon(pygame.image.load(ASSETS / 'snake.png'))
 screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), 0, 32)
 
 # Заголовок игрового окна.
@@ -95,8 +103,8 @@ pygame.display.set_caption('Змейка')
 clock = pygame.time.Clock()
 
 
-def setup_logging():
-    """Ограничивает журнал текущим файлом и двумя архивными копиями."""
+def setup_logging(debug=False):
+    """Включает журнал с двумя архивами и необязательной отладкой."""
     try:
         LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         handler = RotatingFileHandler(
@@ -109,12 +117,12 @@ def setup_logging():
         '%(asctime)s %(levelname)s %(message)s'
     ))
     logger.addHandler(handler)
-    logger.setLevel(logging.DEBUG)
+    logger.setLevel(logging.DEBUG if debug else logging.INFO)
 
 
 def pixel_art(rows, palette):
     """Собирает прозрачный спрайт из рядов пикселей."""
-    image = pygame.Surface((20, 20), pygame.SRCALPHA)
+    image = pygame.Surface((SPRITE_SIZE, SPRITE_SIZE), pygame.SRCALPHA)
     for pixel_y, row in enumerate(rows):
         for pixel_x, pixel in enumerate(row):
             if pixel != '.':
@@ -185,7 +193,7 @@ def head_sprite(direction, is_single, blink, tongue):
         '.....0000000',
     ), SCALES)
     if is_single:
-        image.fill((0, 0, 0, 0), (0, 0, 1, 20))
+        image.fill((0, 0, 0, 0), (0, 0, 1, SPRITE_SIZE))
     else:
         image.fill(SCALES[3], (0, 5, 2, 10))
     for eye_y in (5, 14):
@@ -205,36 +213,42 @@ def head_sprite(direction, is_single, blink, tongue):
 
 def draw_corner(image, front, back, gradient):
     """Рисует четверть кольца с градиентом прямого сегмента."""
-    center_x = 20 if RIGHT in (front, back) else 0
-    center_y = 20 if DOWN in (front, back) else 0
+    center_x = SPRITE_SIZE if RIGHT in (front, back) else 0
+    center_y = SPRITE_SIZE if DOWN in (front, back) else 0
     if not center_y:
         gradient = gradient[::-1]
-    for pixel_y in range(20):
-        for pixel_x in range(20):
+    inner_radius = (SPRITE_SIZE - len(gradient)) // 2
+    outer_radius = inner_radius + len(gradient)
+    for pixel_y in range(SPRITE_SIZE):
+        for pixel_x in range(SPRITE_SIZE):
             radius = hypot(pixel_x + 0.5 - center_x, pixel_y + 0.5 - center_y)
-            if 2 <= radius < 18:
-                image.set_at((pixel_x, pixel_y), gradient[17 - int(radius)])
+            if inner_radius <= radius < outer_radius:
+                shade = gradient[outer_radius - 1 - int(radius)]
+                image.set_at((pixel_x, pixel_y), shade)
 
 
 @lru_cache
 def body_sprite(front, back, color):
     """Создаёт прямой сегмент, изгиб или заострённый кончик хвоста."""
-    image = pygame.Surface((20, 20), pygame.SRCALPHA)
+    image = pygame.Surface((SPRITE_SIZE, SPRITE_SIZE), pygame.SRCALPHA)
     palette = (*SCALES[:3], color, *SCALES[4:])
     gradient = [
         palette[int(color_index)] for color_index in '0454433333322210'
     ]
     if back is None:
-        for pixel_x in range(20):
-            height = 1 + pixel_x * 7 // 19
-            for pixel_y in range(10 - height, 10 + height):
-                shade = (pixel_y + height - 10) * 8 // height
+        center = SPRITE_SIZE // 2
+        half_width = len(gradient) // 2
+        for pixel_x in range(SPRITE_SIZE):
+            height = 1 + pixel_x * (half_width - 1) // (SPRITE_SIZE - 1)
+            for pixel_y in range(center - height, center + height):
+                shade = (pixel_y + height - center) * half_width // height
                 image.set_at((pixel_x, pixel_y), gradient[shade])
         image = pygame.transform.rotate(image, ANGLES[front])
     elif front == (-back[0], -back[1]):
-        for row, shade in enumerate(gradient, 2):
+        margin = (SPRITE_SIZE - len(gradient)) // 2
+        for row, shade in enumerate(gradient, margin):
             inset = max(0, 5 - row, row - 14)
-            image.fill(shade, (inset, row, 20 - 2 * inset, 1))
+            image.fill(shade, (inset, row, SPRITE_SIZE - 2 * inset, 1))
         image.fill(palette[1], (0, 5, 1, 10))
         image.fill(palette[5], (4, 5, 5, 1))
         if front[1]:
@@ -246,43 +260,87 @@ def body_sprite(front, back, color):
 
 def neighbor_direction(start, end):
     """Определяет направление к соседу с учётом перехода через край."""
-    delta_x = (end[0] - start[0]) % SCREEN_WIDTH
-    delta_y = (end[1] - start[1]) % SCREEN_HEIGHT
+    delta_x = (end[0] - start[0]) % BOARD_WIDTH
+    delta_y = (end[1] - start[1]) % BOARD_HEIGHT
     if delta_x:
         return RIGHT if delta_x == GRID_SIZE else LEFT
     return DOWN if delta_y == GRID_SIZE else UP
 
 
-def load_image(name):
-    """Загружает фон или карту света в формате игрового окна."""
-    return pygame.image.load(ASSETS / name).convert()
+def load_image(name, *, icon=False):
+    """Загружает изображение или возвращает None при ошибке чтения."""
+    try:
+        image = pygame.image.load(ASSETS / name)
+    except (OSError, pygame.error) as error:
+        logger.warning('Не удалось загрузить %s: %s', name, error)
+        return None
+    if icon:
+        return image
+    image = image.convert()
+    if image.get_size() != screen.get_size():
+        image = pygame.transform.smoothscale(image, screen.get_size())
+    return image
+
+
+def set_window_icon():
+    """Сохраняет стандартный значок, если свой установить не удалось."""
+    icon = load_image('snake.png', icon=True)
+    if icon is not None:
+        try:
+            pygame.display.set_icon(icon)
+        except pygame.error as error:
+            logger.warning('Не удалось установить значок окна: %s', error)
 
 
 class Jungle:
-    """Рисует три фоновые сцены по игровому времени."""
+    """Рисует доступные сцены или однотонное игровое поле."""
 
     def __init__(self):
-        """Загружает фоны и готовит кадры молний и блики на воде."""
+        """Готовит эффекты только для успешно загруженных фонов."""
+        self.scenes = []
         self.amber = load_image('amber.png')
-        self.sunlight = load_image('sunlight.png')
-        # На тёмных силуэтах переднего плана лучи почти не видны.
-        self.canopy = self.amber.copy()
-        self.canopy.blit(self.amber, (0, 0),
-                         special_flags=pygame.BLEND_RGB_ADD)
+        if self.amber is not None:
+            self.scenes.append(self.sun)
+            self.sunlight = load_image('sunlight.png')
+            if self.sunlight is not None:
+                # На тёмных силуэтах лучи почти не видны.
+                self.canopy = self.amber.copy()
+                self.canopy.blit(
+                    self.amber, (0, 0), special_flags=pygame.BLEND_RGB_ADD
+                )
         self.teal = load_image('teal.png')
+        if self.teal is not None:
+            self.scenes.append(self.stream)
+            self.ripples = self.make_ripples()
         self.indigo = load_image('indigo.png')
-        self.flashes = []
+        if self.indigo is not None:
+            self.scenes.append(self.storm)
+            self.flashes = self.load_flashes()
+
+        self.frame = pygame.Surface(screen.get_size()).convert()
+        self.index = 0
+        self.start_ms = 0
+        self.next_frame = 0
+
+    def load_flashes(self):
+        """Собирает кадры молний из доступных карт света."""
+        flashes = []
         for number in range(1, 4):
+            light = load_image(f'flash{number}.png')
+            if light is None:
+                continue
             lit_background = self.indigo.copy()
             lit_background.blit(
-                load_image(f'flash{number}.png'), (0, 0),
-                special_flags=pygame.BLEND_RGB_ADD
+                light, (0, 0), special_flags=pygame.BLEND_RGB_ADD
             )
-            self.flashes.append(lit_background)
+            flashes.append(lit_background)
+        return flashes
 
-        # Отдельный генератор не влияет на появление яблок.
+    @staticmethod
+    def make_ripples():
+        """Задаёт блики на воде, не влияя на случайные позиции яблок."""
         water = Random(42)
-        self.ripples = [
+        return [
             (
                 water.uniform(0, len(STREAM) - 1),
                 water.uniform(-0.8, 0.8),
@@ -290,28 +348,31 @@ class Jungle:
             )
             for _ in range(170)
         ]
-        self.frame = pygame.Surface(screen.get_size()).convert()
-        self.scenes = ((self.sun, 85), (self.stream, 85), (self.storm, 1))
-        self.index = 0
-        self.start_ms = 0
-        self.next_frame = 0
 
     def switch(self, time_ms):
         """Переключает фон, начиная его анимацию с первого кадра."""
+        if len(self.scenes) < 2:
+            return
         self.index = (self.index + 1) % len(self.scenes)
         self.start_ms = time_ms
         self.next_frame = time_ms
 
     def draw(self, time_ms):
-        """Обновляет медленные сцены реже, чем короткие вспышки."""
-        if time_ms >= self.next_frame:
-            render, interval = self.scenes[self.index]
-            render(time_ms - self.start_ms)
-            self.next_frame = time_ms + interval
+        """Обновляет кадр с задержкой, которую вернула текущая сцена."""
+        if not self.scenes:
+            screen.fill(BOARD_BACKGROUND_COLOR)
+            return
+        if self.next_frame is not None and time_ms >= self.next_frame:
+            render = self.scenes[self.index]
+            delay = render(time_ms - self.start_ms)
+            self.next_frame = time_ms + delay if delay is not None else None
         screen.blit(self.frame, (0, 0))
 
     def sun(self, time_ms):
         """Меняет наклон лучей и положение пятен света под кронами."""
+        if self.sunlight is None:
+            self.frame.blit(self.amber, (0, 0))
+            return None
         angle = sin(time_ms / 5300)
         width = round(SCREEN_WIDTH * (1 + 0.22 * angle))
         rays = pygame.transform.smoothscale(
@@ -325,6 +386,7 @@ class Jungle:
         self.frame.blit(self.canopy, (0, 0),
                         special_flags=pygame.BLEND_RGB_MULT)
         self.frame.blit(self.amber, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        return SCENE_INTERVAL
 
     def stream(self, time_ms):
         """Ведёт блики от истока к переднему плану между берегами."""
@@ -353,18 +415,22 @@ class Jungle:
                     color, (ripple_x - width / 4, ripple_y, width / 2, 1)
                 )
         self.frame.blit(self.teal, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        return SCENE_INTERVAL
 
     def storm(self, time_ms):
         """Показывает молнию через 1,5 с, затем каждые 8 с."""
         self.frame.blit(self.indigo, (0, 0))
-        number, phase = divmod(time_ms - 1500, 8000)
+        if not self.flashes:
+            return None
+        number, phase = divmod(time_ms - 1500, FLASH_PERIOD)
         for (start, low), (end, high) in pairwise(FLASH):
             if start <= phase < end:
                 ratio = (phase - start) / (end - start)
                 flash = self.flashes[number % len(self.flashes)]
                 flash.set_alpha(round(pygame.math.lerp(low, high, ratio)))
                 self.frame.blit(flash, (0, 0))
-                break
+                return 1
+        return FLASH_PERIOD - phase
 
 
 class GameObject:
@@ -376,13 +442,12 @@ class GameObject:
     ):
         """Задаёт цвет и помещает объект в центр поля."""
         self.position: tuple[int, int] = (
-            SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2
+            GRID_WIDTH // 2 * GRID_SIZE, GRID_HEIGHT // 2 * GRID_SIZE
         )
         self.body_color = body_color
 
     def draw(self):
         """Отрисовывает объект на экране."""
-        pass
 
 
 class Apple(GameObject):
@@ -415,13 +480,21 @@ class Snake(GameObject):
     def __init__(self):
         """Создаёт змейку из одной клетки и слой для её отрисовки."""
         super().__init__(SNAKE_COLOR)
+        self.layer = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+        self.reset(RIGHT)
+
+    def reset(self, direction=None):
+        """Возвращает змейку в центр, по умолчанию выбирая случайный курс."""
         self.length = 1
         self.positions: list[tuple[int, int]] = [self.position]
-        self.direction: tuple[int, int] = RIGHT
+        self.direction: tuple[int, int] = direction or choice(
+            (UP, DOWN, LEFT, RIGHT)
+        )
         self.next_direction: tuple[int, int] | None = None
         self.queued_direction: tuple[int, int] | None = None
         self.last: tuple[int, int] | None = None
-        self.layer = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+        self.layer.fill((0, 0, 0, 0))
+        self.body_changed = True
 
     @property
     def score(self):
@@ -448,32 +521,40 @@ class Snake(GameObject):
         """Перемещает змейку, сохраняя хвост при съедании яблока."""
         head = self.get_head_position()
         new_head = (
-            (head[0] + self.direction[0] * GRID_SIZE) % SCREEN_WIDTH,
-            (head[1] + self.direction[1] * GRID_SIZE) % SCREEN_HEIGHT
+            (head[0] + self.direction[0] * GRID_SIZE) % BOARD_WIDTH,
+            (head[1] + self.direction[1] * GRID_SIZE) % BOARD_HEIGHT
         )
         self.positions.insert(0, new_head)
+        self.body_changed = True
         if new_head == apple_position:
             self.length += 1
             logger.info('EAT score=%d speed=%.2f', self.score,
                         self.get_speed())
         if len(self.positions) > self.length:
             self.last = self.positions.pop()
+            last_rect = pygame.Rect(self.last, (GRID_SIZE, GRID_SIZE))
+            self.layer.fill((0, 0, 0, 0), last_rect)
         else:
             self.last = None
-        wrapped = (abs(head[0] - new_head[0]) > GRID_SIZE
-                   or abs(head[1] - new_head[1]) > GRID_SIZE)
-        logger.debug('%s %s -> %s direction=%s score=%d tail_removed=%s',
-                     'WRAP' if wrapped else 'MOVE', head, new_head,
-                     self.direction, self.score, self.last)
+        if logger.isEnabledFor(logging.DEBUG):
+            wrapped = (
+                abs(head[0] - new_head[0]) > GRID_SIZE
+                or abs(head[1] - new_head[1]) > GRID_SIZE
+            )
+            logger.debug(
+                '%s %s -> %s direction=%s score=%d tail_removed=%s',
+                'WRAP' if wrapped else 'MOVE', head, new_head,
+                self.direction, self.score, self.last
+            )
 
     def hit_body(self):
         """Проверяет столкновение змейки с собой."""
         head = self.get_head_position()
-        if head not in self.positions[1:]:
+        if self.positions.count(head) == 1:
             return False
-        logger.info('COLLISION head=%s body_index=%d length=%d positions=%s',
-                    head, self.positions.index(head, 1), self.length,
-                    self.positions)
+        logger.info('COLLISION head=%s body_index=%d length=%d',
+                    head, self.positions.index(head, 1), self.length)
+        logger.debug('BODY positions=%s', self.positions)
         return True
 
     def draw_segment(self, image, position):
@@ -481,33 +562,27 @@ class Snake(GameObject):
         self.layer.fill((0, 0, 0, 0), image.get_rect(topleft=position))
         self.layer.blit(image, position)
 
-    def draw(self, time_ms=0):
-        """Стирает след хвоста и рисует змейку на прозрачном слое."""
-        if self.last:
-            last_rect = pygame.Rect(self.last, (GRID_SIZE, GRID_SIZE))
-            self.layer.fill((0, 0, 0, 0), last_rect)
-        blink = time_ms % 4100 >= 3980
-        tongue = (1, 3, 3, 1, 0)[min(4, time_ms % 2700 // 65)]
-        head = head_sprite(self.direction, self.length == 1, blink, tongue)
-        self.draw_segment(head, self.get_head_position())
-        for index, position in enumerate(self.positions[1:], 1):
+    def draw_body(self):
+        """Обновляет сегменты от шеи до кончика хвоста после шага."""
+        for index in range(1, len(self.positions)):
+            position = self.positions[index]
             front = neighbor_direction(position, self.positions[index - 1])
             back = None
             if index < len(self.positions) - 1:
                 back = neighbor_direction(position, self.positions[index + 1])
             image = body_sprite(front, back, self.body_color)
             self.draw_segment(image, position)
-        screen.blit(self.layer, (0, 0))
+        self.body_changed = False
 
-    def reset(self):
-        """Сбрасывает змейку в начальное состояние."""
-        self.length = 1
-        self.positions = [self.position]
-        self.direction = choice([UP, DOWN, LEFT, RIGHT])
-        self.next_direction = None
-        self.queued_direction = None
-        self.last = None
-        self.layer.fill((0, 0, 0, 0))
+    def draw(self, time_ms=0):
+        """Анимирует голову независимо от частоты движения змейки."""
+        if self.body_changed:
+            self.draw_body()
+        blink = time_ms % 4100 >= 3980
+        tongue = (1, 3, 3, 1, 0)[min(4, time_ms % 2700 // 65)]
+        head = head_sprite(self.direction, self.length == 1, blink, tongue)
+        self.draw_segment(head, self.get_head_position())
+        screen.blit(self.layer, (0, 0))
 
 
 def handle_keys(snake, key):
@@ -528,6 +603,11 @@ def handle_keys(snake, key):
         snake.next_direction = direction
 
 
+def is_name_character(char):
+    """Разрешает в имени буквы, цифры и знак подчёркивания."""
+    return char.isalnum() or char == '_'
+
+
 def load_scores():
     """Читает личные рекорды из локального файла."""
     try:
@@ -535,7 +615,7 @@ def load_scores():
     except FileNotFoundError:
         logger.info('SCORES first launch')
         return {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         logger.exception('SCORES read failed')
         return {}
     if not isinstance(scores, dict):
@@ -544,7 +624,8 @@ def load_scores():
     return {
         name: score
         for name, score in scores.items()
-        if 1 <= len(name) <= 12
+        if 1 <= len(name) <= MAX_NAME_LENGTH
+        and all(is_name_character(char) for char in name)
         and type(score) is int
         and 0 < score < len(CELLS)
     }
@@ -581,6 +662,13 @@ class Arcade:
         self.jungle = Jungle()
         self.result = ''
         self.new_best = False
+        self.caption = ''
+
+    def set_caption(self, caption):
+        """Обновляет заголовок окна при изменении текста."""
+        if caption != self.caption:
+            pygame.display.set_caption(caption)
+            self.caption = caption
 
     def update_timer(self, delta):
         """Отсчитывает время движения или паузы перед новой партией."""
@@ -625,8 +713,8 @@ class Arcade:
             return event.key in (pygame.K_RETURN, pygame.K_KP_ENTER)
         if self.state == 'name' and event.type == pygame.TEXTINPUT:
             for char in event.text:
-                if char.isalnum() or char == '_':
-                    self.name = (self.name + char)[:12]
+                if is_name_character(char):
+                    self.name = (self.name + char)[:MAX_NAME_LENGTH]
         if event.type == pygame.MOUSEBUTTONDOWN:
             return event.button == 1 and BUTTON.collidepoint(event.pos)
         return False
@@ -695,7 +783,7 @@ def draw_menu(game):
         draw_text('<', BUTTON.centery, MINT, 34, BUTTON.right + 20)
     if entering:
         draw_text('ВВЕДИТЕ ИМЯ', 255, BORDER_COLOR, 30)
-        draw_text('1–12 символов: буквы, цифры и _', 292)
+        draw_text(f'1–{MAX_NAME_LENGTH} символов: буквы, цифры и _', 292)
         draw_text('ENTER  /  Старт      ESC  /  Назад', 440, MINT)
         return
     draw_text('ЛУЧШИЕ ИГРОКИ', 235, BORDER_COLOR, 26)
@@ -724,7 +812,7 @@ def draw_frame(game, snake, apple):
     if game.state in ('play', 'pause'):
         game.jungle.draw(game.animation_ms)
         best = game.scores.get(game.player, 0)
-        pygame.display.set_caption(
+        game.set_caption(
             f'Змейка | {game.player} | SCORE: {snake.score:04} '
             f'| BEST: {best:04}'
         )
@@ -741,13 +829,14 @@ def draw_frame(game, snake, apple):
         if game.new_best:
             draw_text('ЛИЧНЫЙ РЕКОРД!', 295, GOLD)
     else:
-        pygame.display.set_caption('Змейка | Изгиб Питона')
+        game.set_caption('Змейка | Изгиб Питона')
         draw_menu(game)
 
 
 def main():
     """Запускает основной игровой цикл."""
     pygame.init()
+    set_window_icon()
     pygame.key.start_text_input()
 
     snake = Snake()
@@ -789,7 +878,7 @@ def main():
 
 
 if __name__ == '__main__':
-    setup_logging()
+    setup_logging(debug='--debug' in sys.argv[1:])
     logger.info('START grid=%dx%d pygame=%s', GRID_WIDTH, GRID_HEIGHT,
                 pygame.version.ver)
     try:
