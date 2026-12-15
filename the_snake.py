@@ -8,7 +8,7 @@ from math import hypot, sin
 from pathlib import Path
 from random import Random, choice
 
-import pygame
+import pygame as pg
 
 # Размеры игрового поля и сетки.
 SCREEN_WIDTH, SCREEN_HEIGHT = 640, 480
@@ -59,16 +59,16 @@ CELLS = {
     for row in range(GRID_HEIGHT)
 }
 ARROWS = {
-    pygame.K_UP: UP,
-    pygame.K_DOWN: DOWN,
-    pygame.K_LEFT: LEFT,
-    pygame.K_RIGHT: RIGHT,
+    pg.K_UP: UP,
+    pg.K_DOWN: DOWN,
+    pg.K_LEFT: LEFT,
+    pg.K_RIGHT: RIGHT,
 }
 SCORES_FILE = Path.home() / '.the_snake' / 'scores.json'
 PLAYER_FILE = SCORES_FILE.with_name('player.txt')
 LOG_FILE = SCORES_FILE.with_name('game.log')
 logger = logging.getLogger(__name__)
-BUTTON = pygame.Rect(200, 151, 240, 46)
+BUTTON = pg.Rect(200, 151, 240, 46)
 GOLD = (255, 210, 72)
 MINT = (99, 255, 143)
 WHITE = (229, 241, 255)
@@ -96,13 +96,13 @@ FLASH = (
 )
 
 # Настройка игрового окна.
-screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), 0, 32)
+screen = pg.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), 0, 32)
 
 # Заголовок игрового окна.
-pygame.display.set_caption('Змейка')
+pg.display.set_caption('Змейка')
 
 # Настройка игровых часов.
-clock = pygame.time.Clock()
+clock = pg.time.Clock()
 
 
 def setup_logging(debug=False):
@@ -124,7 +124,7 @@ def setup_logging(debug=False):
 
 def pixel_art(rows, palette):
     """Собирает прозрачный спрайт из рядов пикселей."""
-    image = pygame.Surface((SPRITE_SIZE, SPRITE_SIZE), pygame.SRCALPHA)
+    image = pg.Surface((SPRITE_SIZE, SPRITE_SIZE), pg.SRCALPHA)
     for pixel_y, row in enumerate(rows):
         for pixel_x, pixel in enumerate(row):
             if pixel != '.':
@@ -166,7 +166,7 @@ def apple_sprite(frame, color):
     image.fill(palette[5], (highlight_x - 1, 9, 2, 2))
     if frame == 2:
         image.fill(palette[5], (highlight_x + 1, 6, 1, 4))
-    return pygame.transform.scale(image, (GRID_SIZE, GRID_SIZE))
+    return pg.transform.scale(image, (GRID_SIZE, GRID_SIZE))
 
 
 @lru_cache
@@ -201,16 +201,16 @@ def head_sprite(direction, is_single, blink, tongue):
     for eye_y in (5, 14):
         image.fill('#101820', (8, eye_y, 6, 1))
         if not blink:
-            pygame.draw.rect(image, '#101820', (8, eye_y - 3, 6, 6),
-                             border_radius=2)
+            pg.draw.rect(image, '#101820', (8, eye_y - 3, 6, 6),
+                         border_radius=2)
             image.fill('#FFFFFF', (9, eye_y - 2, 4, 4))
             image.fill('#101820', (11, eye_y - 1, 2, 3))
     if tongue:
         image.fill(PINK, (16, 9, tongue, 2))
         image.set_at((16 + tongue, 8), PINK)
         image.set_at((16 + tongue, 11), PINK)
-    image = pygame.transform.rotate(image, ANGLES[direction])
-    return pygame.transform.scale(image, (GRID_SIZE, GRID_SIZE))
+    image = pg.transform.rotate(image, ANGLES[direction])
+    return pg.transform.scale(image, (GRID_SIZE, GRID_SIZE))
 
 
 def draw_corner(image, front, back, gradient):
@@ -232,7 +232,7 @@ def draw_corner(image, front, back, gradient):
 @lru_cache
 def body_sprite(front, back, color):
     """Создаёт прямой сегмент, изгиб или заострённый кончик хвоста."""
-    image = pygame.Surface((SPRITE_SIZE, SPRITE_SIZE), pygame.SRCALPHA)
+    image = pg.Surface((SPRITE_SIZE, SPRITE_SIZE), pg.SRCALPHA)
     palette = (*SCALES[:3], color, *SCALES[4:])
     gradient = [
         palette[int(color_index)] for color_index in '0454433333322210'
@@ -245,7 +245,7 @@ def body_sprite(front, back, color):
             for pixel_y in range(center - height, center + height):
                 shade = (pixel_y + height - center) * half_width // height
                 image.set_at((pixel_x, pixel_y), gradient[shade])
-        image = pygame.transform.rotate(image, ANGLES[front])
+        image = pg.transform.rotate(image, ANGLES[front])
     elif front == (-back[0], -back[1]):
         margin = (SPRITE_SIZE - len(gradient)) // 2
         for row, shade in enumerate(gradient, margin):
@@ -254,10 +254,10 @@ def body_sprite(front, back, color):
         image.fill(palette[1], (0, 5, 1, 10))
         image.fill(palette[5], (4, 5, 5, 1))
         if front[1]:
-            image = pygame.transform.rotate(image, 90)
+            image = pg.transform.rotate(image, 90)
     else:
         draw_corner(image, front, back, gradient)
-    return pygame.transform.scale(image, (GRID_SIZE, GRID_SIZE))
+    return pg.transform.scale(image, (GRID_SIZE, GRID_SIZE))
 
 
 def neighbor_direction(start, end):
@@ -272,15 +272,15 @@ def neighbor_direction(start, end):
 def load_image(name, *, icon=False):
     """Загружает изображение или возвращает None при ошибке чтения."""
     try:
-        image = pygame.image.load(ASSETS / name)
-    except (OSError, pygame.error) as error:
+        image = pg.image.load(ASSETS / name)
+    except (OSError, pg.error) as error:
         logger.warning('Не удалось загрузить %s: %s', name, error)
         return None
     if icon:
         return image
     image = image.convert()
     if image.get_size() != screen.get_size():
-        image = pygame.transform.smoothscale(image, screen.get_size())
+        image = pg.transform.smoothscale(image, screen.get_size())
     return image
 
 
@@ -289,8 +289,8 @@ def set_window_icon():
     icon = load_image('snake.png', icon=True)
     if icon is not None:
         try:
-            pygame.display.set_icon(icon)
-        except pygame.error as error:
+            pg.display.set_icon(icon)
+        except pg.error as error:
             logger.warning('Не удалось установить значок окна: %s', error)
 
 
@@ -308,7 +308,7 @@ class Jungle:
                 # На тёмных силуэтах лучи почти не видны.
                 self.canopy = self.amber.copy()
                 self.canopy.blit(
-                    self.amber, (0, 0), special_flags=pygame.BLEND_RGB_ADD
+                    self.amber, (0, 0), special_flags=pg.BLEND_RGB_ADD
                 )
         self.teal = load_image('teal.png')
         if self.teal is not None:
@@ -319,7 +319,7 @@ class Jungle:
             self.scenes.append(self.storm)
             self.flashes = self.load_flashes()
 
-        self.frame = pygame.Surface(screen.get_size()).convert()
+        self.frame = pg.Surface(screen.get_size()).convert()
         self.index = 0
         self.start_ms = 0
         self.next_frame = 0
@@ -333,7 +333,7 @@ class Jungle:
                 continue
             lit_background = self.indigo.copy()
             lit_background.blit(
-                light, (0, 0), special_flags=pygame.BLEND_RGB_ADD
+                light, (0, 0), special_flags=pg.BLEND_RGB_ADD
             )
             flashes.append(lit_background)
         return flashes
@@ -377,7 +377,7 @@ class Jungle:
             return None
         angle = sin(time_ms / 5300)
         width = round(SCREEN_WIDTH * (1 + 0.22 * angle))
-        rays = pygame.transform.smoothscale(
+        rays = pg.transform.smoothscale(
             self.sunlight, (width, SCREEN_HEIGHT)
         )
         # Просвет в кроне остаётся на месте, тени на земле смещаются.
@@ -386,8 +386,8 @@ class Jungle:
         self.frame.fill(BOARD_BACKGROUND_COLOR)
         self.frame.blit(rays, (offset, 0))
         self.frame.blit(self.canopy, (0, 0),
-                        special_flags=pygame.BLEND_RGB_MULT)
-        self.frame.blit(self.amber, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+                        special_flags=pg.BLEND_RGB_MULT)
+        self.frame.blit(self.amber, (0, 0), special_flags=pg.BLEND_RGB_ADD)
         return SCENE_INTERVAL
 
     def stream(self, time_ms):
@@ -401,22 +401,22 @@ class Jungle:
             segment_end = STREAM[segment_index + 1]
             progress = distance - segment_index
             ripple_x, ripple_y, radius = (
-                pygame.math.lerp(start_value, end_value, progress)
+                pg.math.lerp(start_value, end_value, progress)
                 for start_value, end_value in zip(segment_start, segment_end)
             )
             ripple_x += side * radius
             shine = (1 + sin(distance * 2 + side * 19)) / 2
             width = round(2 + radius * (0.12 + 0.19 * shine))
             light = round(5 + 13 * shine)
-            ripple = pygame.Rect(0, 0, width, 1 + round(radius / 32))
+            ripple = pg.Rect(0, 0, width, 1 + round(radius / 32))
             ripple.center = ripple_x, ripple_y
-            pygame.draw.ellipse(self.frame, (3, light, light), ripple)
+            pg.draw.ellipse(self.frame, (3, light, light), ripple)
             if shine > 0.7:
                 color = (light, light * 2, light * 2)
                 self.frame.fill(
                     color, (ripple_x - width / 4, ripple_y, width / 2, 1)
                 )
-        self.frame.blit(self.teal, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        self.frame.blit(self.teal, (0, 0), special_flags=pg.BLEND_RGB_ADD)
         return SCENE_INTERVAL
 
     def storm(self, time_ms):
@@ -429,7 +429,7 @@ class Jungle:
             if start <= phase < end:
                 ratio = (phase - start) / (end - start)
                 flash = self.flashes[number % len(self.flashes)]
-                flash.set_alpha(round(pygame.math.lerp(low, high, ratio)))
+                flash.set_alpha(round(pg.math.lerp(low, high, ratio)))
                 self.frame.blit(flash, (0, 0))
                 return 1
         return FLASH_PERIOD - phase
@@ -482,7 +482,7 @@ class Snake(GameObject):
     def __init__(self):
         """Создаёт змейку из одной клетки и слой для её отрисовки."""
         super().__init__(SNAKE_COLOR)
-        self.layer = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+        self.layer = pg.Surface(screen.get_size(), pg.SRCALPHA)
         self.reset(RIGHT)
 
     def reset(self, direction=None):
@@ -534,7 +534,7 @@ class Snake(GameObject):
                         self.get_speed())
         if len(self.positions) > self.length:
             self.last = self.positions.pop()
-            last_rect = pygame.Rect(self.last, (GRID_SIZE, GRID_SIZE))
+            last_rect = pg.Rect(self.last, (GRID_SIZE, GRID_SIZE))
             self.layer.fill((0, 0, 0, 0), last_rect)
         else:
             self.last = None
@@ -698,7 +698,7 @@ class Arcade:
     def set_caption(self, caption):
         """Обновляет заголовок окна при изменении текста."""
         if caption != self.caption:
-            pygame.display.set_caption(caption)
+            pg.display.set_caption(caption)
             self.caption = caption
 
     def update_timer(self, delta):
@@ -744,17 +744,17 @@ class Arcade:
 
     def menu_event(self, event):
         """Редактирует имя и сообщает о нажатии кнопки меню."""
-        if event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_ESCAPE:
+        if event.type == pg.KEYDOWN:
+            if event.key == pg.K_ESCAPE:
                 self.state = 'menu'
-            elif self.state == 'name' and event.key == pygame.K_BACKSPACE:
+            elif self.state == 'name' and event.key == pg.K_BACKSPACE:
                 self.name = self.name[:-1]
-            return event.key in (pygame.K_RETURN, pygame.K_KP_ENTER)
-        if self.state == 'name' and event.type == pygame.TEXTINPUT:
+            return event.key in (pg.K_RETURN, pg.K_KP_ENTER)
+        if self.state == 'name' and event.type == pg.TEXTINPUT:
             for char in event.text:
                 if is_name_character(char):
                     self.name = (self.name + char)[:MAX_NAME_LENGTH]
-        if event.type == pygame.MOUSEBUTTONDOWN:
+        if event.type == pg.MOUSEBUTTONDOWN:
             return event.button == 1 and BUTTON.collidepoint(event.pos)
         return False
 
@@ -776,17 +776,17 @@ class Arcade:
 
     def handle_event(self, event, snake):
         """Обрабатывает событие и сообщает о начале партии."""
-        if event.type in (pygame.WINDOWFOCUSLOST, pygame.WINDOWMINIMIZED):
+        if event.type in (pg.WINDOWFOCUSLOST, pg.WINDOWMINIMIZED):
             self.lose_focus()
-        elif event.type == pygame.KEYDOWN and event.key == pygame.K_HOME:
+        elif event.type == pg.KEYDOWN and event.key == pg.K_HOME:
             self.open_menu()
         elif self.state in ('menu', 'name', 'win'):
             if self.menu_event(event):
                 return self.start_game()
-        elif event.type == pygame.KEYDOWN and self.state != 'over':
-            if event.key == pygame.K_PAUSE:
+        elif event.type == pg.KEYDOWN and self.state != 'over':
+            if event.key == pg.K_PAUSE:
                 self.state = 'pause' if self.state == 'play' else 'play'
-            elif event.key == pygame.K_F2 and self.state == 'play':
+            elif event.key == pg.K_F2 and self.state == 'play':
                 self.jungle.switch(self.animation_ms)
             elif self.state == 'play':
                 handle_keys(snake, event.key)
@@ -796,7 +796,7 @@ class Arcade:
 @lru_cache
 def get_font(size):
     """Загружает встроенный шрифт один раз для каждого размера."""
-    return pygame.font.Font(None, size)
+    return pg.font.Font(None, size)
 
 
 def draw_text(
@@ -806,13 +806,13 @@ def draw_text(
     """Рисует надпись по центру с пиксельным масштабированием."""
     image = get_font(size).render(text, False, color)
     if scale > 1:
-        image = pygame.transform.scale_by(image, scale)
+        image = pg.transform.scale_by(image, scale)
     screen.blit(image, image.get_rect(center=(center_x, center_y)))
 
 
 def draw_menu(game):
     """Рисует аркадное меню, ввод имени или экран победы."""
-    blink = pygame.time.get_ticks() // 450 % 2
+    blink = pg.time.get_ticks() // 450 % 2
     entering = game.state == 'name'
     title = 'ПОБЕДА!' if game.state == 'win' else 'SNAKE'
     draw_text(title, 63, (16, 75, 87), 27, scale=4)
@@ -823,9 +823,9 @@ def draw_menu(game):
         draw_text(game.result + '  /  100%', 119, MINT, 30)
     else:
         draw_text('И З Г И Б   П И Т О Н А', 115, BORDER_COLOR)
-    hover = BUTTON.collidepoint(pygame.mouse.get_pos())
+    hover = BUTTON.collidepoint(pg.mouse.get_pos())
     color = WHITE if hover else GOLD
-    pygame.draw.rect(screen, color, BUTTON, 3)
+    pg.draw.rect(screen, color, BUTTON, 3)
     draw_text('НАЧАТЬ' if entering else 'ИГРАТЬ', BUTTON.centery, color, 32)
     if blink:
         draw_text('>', BUTTON.centery, MINT, 34, BUTTON.left - 20)
@@ -875,7 +875,7 @@ def draw_frame(game, snake, apple):
     screen.fill(BOARD_BACKGROUND_COLOR)
     if game.state == 'over':
         progress = min(1.0, game.elapsed / GAME_OVER_FADE_MS)
-        color = pygame.Color(BOARD_BACKGROUND_COLOR).lerp(PINK, progress)
+        color = pg.Color(BOARD_BACKGROUND_COLOR).lerp(PINK, progress)
         draw_text('GAME OVER', 185, color, 29, scale=3)
         draw_text(game.result, 250, WHITE, 32)
         if game.new_best:
@@ -887,9 +887,9 @@ def draw_frame(game, snake, apple):
 
 def main():
     """Запускает основной игровой цикл."""
-    pygame.init()
+    pg.init()
     set_window_icon()
-    pygame.key.start_text_input()
+    pg.key.start_text_input()
 
     snake = Snake()
     apple = Apple(snake.positions)
@@ -898,11 +898,11 @@ def main():
     while True:
         delta = clock.tick(SPEED)
         frame_state = game.state
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
+        for event in pg.event.get():
+            if event.type == pg.QUIT:
                 logger.info('QUIT state=%s score=%d', game.state, snake.score)
                 get_font.cache_clear()
-                pygame.quit()
+                pg.quit()
                 return
             previous = game.state
             if game.handle_event(event, snake):
@@ -929,13 +929,13 @@ def main():
                 apple.randomize_position(snake.positions)
 
         draw_frame(game, snake, apple)
-        pygame.display.update()
+        pg.display.update()
 
 
 if __name__ == '__main__':
     setup_logging(debug='--debug' in sys.argv[1:])
     logger.info('START grid=%dx%d pygame=%s', GRID_WIDTH, GRID_HEIGHT,
-                pygame.version.ver)
+                pg.version.ver)
     try:
         main()
     except Exception:
