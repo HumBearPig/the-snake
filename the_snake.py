@@ -1,44 +1,56 @@
 import json
 import logging
 import sys
+from collections.abc import Callable, Iterable
 from functools import lru_cache
 from itertools import pairwise
 from logging.handlers import RotatingFileHandler
 from math import hypot, sin
 from pathlib import Path
 from random import Random, choice
+from typing import Literal
 
 import pygame as pg
 
+Point = tuple[int, int]
+Direction = Point
+Color = tuple[int, int, int]
+Palette = tuple[Color | str, ...]
+Scores = dict[str, int]
+GameState = Literal['menu', 'name', 'play', 'pause', 'over', 'win']
+Scene = Callable[[int], int | None]
+Ripple = tuple[float, float, float]
+
 # Размеры игрового поля и сетки.
-SCREEN_WIDTH, SCREEN_HEIGHT = 640, 480
-GRID_SIZE = 20
-GRID_WIDTH = SCREEN_WIDTH // GRID_SIZE
-GRID_HEIGHT = SCREEN_HEIGHT // GRID_SIZE
-BOARD_WIDTH = GRID_WIDTH * GRID_SIZE
-BOARD_HEIGHT = GRID_HEIGHT * GRID_SIZE
+SCREEN_WIDTH: int = 640
+SCREEN_HEIGHT: int = 480
+GRID_SIZE: int = 20
+GRID_WIDTH: int = SCREEN_WIDTH // GRID_SIZE
+GRID_HEIGHT: int = SCREEN_HEIGHT // GRID_SIZE
+BOARD_WIDTH: int = GRID_WIDTH * GRID_SIZE
+BOARD_HEIGHT: int = GRID_HEIGHT * GRID_SIZE
 
 # Разрешение исходного рисунка до масштабирования под клетку.
-SPRITE_SIZE = 20
+SPRITE_SIZE: int = 20
 
 # Направления движения.
-UP = (0, -1)
-DOWN = (0, 1)
-LEFT = (-1, 0)
-RIGHT = (1, 0)
+UP: Direction = (0, -1)
+DOWN: Direction = (0, 1)
+LEFT: Direction = (-1, 0)
+RIGHT: Direction = (1, 0)
 
 # Чёрный цвет фона.
-BOARD_BACKGROUND_COLOR = (0, 0, 0)
+BOARD_BACKGROUND_COLOR: Color = (0, 0, 0)
 
 # Цвет границы ячейки.
-BORDER_COLOR = (93, 216, 228)
+BORDER_COLOR: Color = (93, 216, 228)
 
 # Цвет яблока.
-APPLE_COLOR = (255, 48, 56)
+APPLE_COLOR: Color = (255, 48, 56)
 
 # Цвет змейки.
-SNAKE_COLOR = (66, 214, 50)
-SCALES = (
+SNAKE_COLOR: Color = (66, 214, 50)
+SCALES: Palette = (
     '#084522',
     '#13762D',
     '#24A832',
@@ -46,42 +58,42 @@ SCALES = (
     '#82F542',
     '#C6FF83',
 )
-ANGLES = {RIGHT: 0, UP: 90, LEFT: 180, DOWN: 270}
+ANGLES: dict[Direction, int] = {RIGHT: 0, UP: 90, LEFT: 180, DOWN: 270}
 
 # Частота кадров и скорость движения в клетках за секунду.
-SPEED = 60
-START_SPEED = 2
-MAX_SPEED = 8
-SPEED_FACTOR = 20
-CELLS = {
+SPEED: int = 60
+START_SPEED: int = 2
+MAX_SPEED: int = 8
+SPEED_FACTOR: int = 20
+CELLS: set[Point] = {
     (column * GRID_SIZE, row * GRID_SIZE)
     for column in range(GRID_WIDTH)
     for row in range(GRID_HEIGHT)
 }
-ARROWS = {
+ARROWS: dict[int, Direction] = {
     pg.K_UP: UP,
     pg.K_DOWN: DOWN,
     pg.K_LEFT: LEFT,
     pg.K_RIGHT: RIGHT,
 }
-SCORES_FILE = Path.home() / '.the_snake' / 'scores.json'
-PLAYER_FILE = SCORES_FILE.with_name('player.txt')
-LOG_FILE = SCORES_FILE.with_name('game.log')
-logger = logging.getLogger(__name__)
-BUTTON = pg.Rect(200, 151, 240, 46)
-GOLD = (255, 210, 72)
-MINT = (99, 255, 143)
-WHITE = (229, 241, 255)
-PINK = (255, 94, 138)
-RESTART_DELAY = 1000
-GAME_OVER_FADE_MS = 300
-MAX_NAME_LENGTH = 12
+SCORES_FILE: Path = Path.home() / '.the_snake' / 'scores.json'
+PLAYER_FILE: Path = SCORES_FILE.with_name('player.txt')
+LOG_FILE: Path = SCORES_FILE.with_name('game.log')
+logger: logging.Logger = logging.getLogger(__name__)
+BUTTON: pg.Rect = pg.Rect(200, 151, 240, 46)
+GOLD: Color = (255, 210, 72)
+MINT: Color = (99, 255, 143)
+WHITE: Color = (229, 241, 255)
+PINK: Color = (255, 94, 138)
+RESTART_DELAY: int = 1000
+GAME_OVER_FADE_MS: int = 300
+MAX_NAME_LENGTH: int = 12
 
-ASSETS = Path(__file__).resolve().parent / 'assets'
-SCENE_INTERVAL = 85
-FLASH_PERIOD = 8000
+ASSETS: Path = Path(__file__).resolve().parent / 'assets'
+SCENE_INTERVAL: int = 85
+FLASH_PERIOD: int = 8000
 # Центр русла (x, y) и расстояние до берега на каждом изгибе.
-STREAM = (
+STREAM: tuple[tuple[int, int, int], ...] = (
     (334, 273, 3), (354, 277, 5), (368, 281, 7), (353, 285, 8),
     (325, 289, 11), (306, 295, 12), (317, 300, 16), (355, 305, 22),
     (392, 312, 18), (403, 317, 16), (390, 324, 17), (369, 333, 21),
@@ -90,22 +102,22 @@ STREAM = (
     (385, 436, 86), (355, 457, 99), (378, 484, 92),
 )
 # Время с начала разряда в мс и яркость двух вспышек (0–255).
-FLASH = (
+FLASH: tuple[tuple[int, int], ...] = (
     (0, 0), (30, 153), (90, 38), (150, 255),
     (250, 115), (450, 38), (800, 0),
 )
 
 # Настройка игрового окна.
-screen = pg.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), 0, 32)
+screen: pg.Surface = pg.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), 0, 32)
 
 # Заголовок игрового окна.
 pg.display.set_caption('Змейка')
 
 # Настройка игровых часов.
-clock = pg.time.Clock()
+clock: pg.time.Clock = pg.time.Clock()
 
 
-def setup_logging(debug=False):
+def setup_logging(debug: bool = False) -> None:
     """Включает журнал с двумя архивами и необязательной отладкой."""
     try:
         LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -122,7 +134,7 @@ def setup_logging(debug=False):
     logger.setLevel(logging.DEBUG if debug else logging.INFO)
 
 
-def pixel_art(rows, palette):
+def pixel_art(rows: tuple[str, ...], palette: Palette) -> pg.Surface:
     """Собирает прозрачный спрайт из рядов пикселей."""
     image = pg.Surface((SPRITE_SIZE, SPRITE_SIZE), pg.SRCALPHA)
     for pixel_y, row in enumerate(rows):
@@ -133,7 +145,7 @@ def pixel_art(rows, palette):
 
 
 @lru_cache
-def apple_sprite(frame, color):
+def apple_sprite(frame: int, color: Color) -> pg.Surface:
     """Рисует яблоко с листом и движущимся бликом."""
     palette = (
         '#670F28', '#A5122F', '#D61F35', color, '#FF7770',
@@ -170,7 +182,9 @@ def apple_sprite(frame, color):
 
 
 @lru_cache
-def head_sprite(direction, is_single, blink, tongue):
+def head_sprite(
+        direction: Direction, is_single: bool, blink: bool, tongue: int
+) -> pg.Surface:
     """Поворачивает голову с нужным кадром глаз и язычка."""
     image = pixel_art((
         '.....0000000',
@@ -213,7 +227,10 @@ def head_sprite(direction, is_single, blink, tongue):
     return pg.transform.scale(image, (GRID_SIZE, GRID_SIZE))
 
 
-def draw_corner(image, front, back, gradient):
+def draw_corner(
+        image: pg.Surface, front: Direction, back: Direction,
+        gradient: list[Color | str]
+) -> None:
     """Рисует четверть кольца с градиентом прямого сегмента."""
     center_x = SPRITE_SIZE if RIGHT in (front, back) else 0
     center_y = SPRITE_SIZE if DOWN in (front, back) else 0
@@ -230,7 +247,9 @@ def draw_corner(image, front, back, gradient):
 
 
 @lru_cache
-def body_sprite(front, back, color):
+def body_sprite(
+        front: Direction, back: Direction | None, color: Color
+) -> pg.Surface:
     """Создаёт прямой сегмент, изгиб или заострённый кончик хвоста."""
     image = pg.Surface((SPRITE_SIZE, SPRITE_SIZE), pg.SRCALPHA)
     palette = (*SCALES[:3], color, *SCALES[4:])
@@ -243,8 +262,8 @@ def body_sprite(front, back, color):
         for pixel_x in range(SPRITE_SIZE):
             height = 1 + pixel_x * (half_width - 1) // (SPRITE_SIZE - 1)
             for pixel_y in range(center - height, center + height):
-                shade = (pixel_y + height - center) * half_width // height
-                image.set_at((pixel_x, pixel_y), gradient[shade])
+                index = (pixel_y + height - center) * half_width // height
+                image.set_at((pixel_x, pixel_y), gradient[index])
         image = pg.transform.rotate(image, ANGLES[front])
     elif front == (-back[0], -back[1]):
         margin = (SPRITE_SIZE - len(gradient)) // 2
@@ -260,7 +279,7 @@ def body_sprite(front, back, color):
     return pg.transform.scale(image, (GRID_SIZE, GRID_SIZE))
 
 
-def neighbor_direction(start, end):
+def neighbor_direction(start: Point, end: Point) -> Direction:
     """Определяет направление к соседу с учётом перехода через край."""
     delta_x = (end[0] - start[0]) % BOARD_WIDTH
     delta_y = (end[1] - start[1]) % BOARD_HEIGHT
@@ -269,7 +288,7 @@ def neighbor_direction(start, end):
     return DOWN if delta_y == GRID_SIZE else UP
 
 
-def load_image(name, *, icon=False):
+def load_image(name: str, *, icon: bool = False) -> pg.Surface | None:
     """Загружает изображение или возвращает None при ошибке чтения."""
     try:
         image = pg.image.load(ASSETS / name)
@@ -284,7 +303,7 @@ def load_image(name, *, icon=False):
     return image
 
 
-def set_window_icon():
+def set_window_icon() -> None:
     """Сохраняет стандартный значок, если свой установить не удалось."""
     icon = load_image('snake.png', icon=True)
     if icon is not None:
@@ -297,35 +316,36 @@ def set_window_icon():
 class Jungle:
     """Рисует доступные сцены или однотонное игровое поле."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Готовит эффекты только для успешно загруженных фонов."""
-        self.scenes = []
-        self.amber = load_image('amber.png')
+        self.scenes: list[Scene] = []
+        self.amber: pg.Surface | None = load_image('amber.png')
         if self.amber is not None:
             self.scenes.append(self.sun)
-            self.sunlight = load_image('sunlight.png')
+            self.sunlight: pg.Surface | None = load_image('sunlight.png')
             if self.sunlight is not None:
                 # На тёмных силуэтах лучи почти не видны.
-                self.canopy = self.amber.copy()
+                self.canopy: pg.Surface = self.amber.copy()
                 self.canopy.blit(
                     self.amber, (0, 0), special_flags=pg.BLEND_RGB_ADD
                 )
-        self.teal = load_image('teal.png')
+        self.teal: pg.Surface | None = load_image('teal.png')
         if self.teal is not None:
             self.scenes.append(self.stream)
-            self.ripples = self.make_ripples()
-        self.indigo = load_image('indigo.png')
+            self.ripples: list[Ripple] = self.make_ripples()
+        self.indigo: pg.Surface | None = load_image('indigo.png')
         if self.indigo is not None:
             self.scenes.append(self.storm)
-            self.flashes = self.load_flashes()
+            self.flashes: list[pg.Surface] = self.load_flashes()
 
-        self.frame = pg.Surface(screen.get_size()).convert()
-        self.index = 0
-        self.start_ms = 0
-        self.next_frame = 0
+        self.frame: pg.Surface = pg.Surface(screen.get_size()).convert()
+        self.index: int = 0
+        self.start_ms: int = 0
+        self.next_frame: int | None = 0
 
-    def load_flashes(self):
+    def load_flashes(self) -> list[pg.Surface]:
         """Собирает кадры молний из доступных карт света."""
+        assert self.indigo is not None
         flashes = []
         for number in range(1, 4):
             light = load_image(f'flash{number}.png')
@@ -339,7 +359,7 @@ class Jungle:
         return flashes
 
     @staticmethod
-    def make_ripples():
+    def make_ripples() -> list[Ripple]:
         """Задаёт блики на воде, не влияя на случайные позиции яблок."""
         water = Random(42)
         return [
@@ -351,7 +371,7 @@ class Jungle:
             for _ in range(170)
         ]
 
-    def switch(self, time_ms):
+    def switch(self, time_ms: int) -> None:
         """Переключает фон, начиная его анимацию с первого кадра."""
         if len(self.scenes) < 2:
             return
@@ -359,7 +379,7 @@ class Jungle:
         self.start_ms = time_ms
         self.next_frame = time_ms
 
-    def draw(self, time_ms):
+    def draw(self, time_ms: int) -> None:
         """Обновляет кадр с задержкой, которую вернула текущая сцена."""
         if not self.scenes:
             screen.fill(BOARD_BACKGROUND_COLOR)
@@ -370,8 +390,9 @@ class Jungle:
             self.next_frame = time_ms + delay if delay is not None else None
         screen.blit(self.frame, (0, 0))
 
-    def sun(self, time_ms):
+    def sun(self, time_ms: int) -> int | None:
         """Меняет наклон лучей и положение пятен света под кронами."""
+        assert self.amber is not None
         if self.sunlight is None:
             self.frame.blit(self.amber, (0, 0))
             return None
@@ -390,8 +411,9 @@ class Jungle:
         self.frame.blit(self.amber, (0, 0), special_flags=pg.BLEND_RGB_ADD)
         return SCENE_INTERVAL
 
-    def stream(self, time_ms):
+    def stream(self, time_ms: int) -> int:
         """Ведёт блики от истока к переднему плану между берегами."""
+        assert self.teal is not None
         self.frame.fill(BOARD_BACKGROUND_COLOR)
         seconds = time_ms / 1000
         for start, side, speed in self.ripples:
@@ -419,8 +441,9 @@ class Jungle:
         self.frame.blit(self.teal, (0, 0), special_flags=pg.BLEND_RGB_ADD)
         return SCENE_INTERVAL
 
-    def storm(self, time_ms):
+    def storm(self, time_ms: int) -> int | None:
         """Показывает молнию через 1,5 с, затем каждые 8 с."""
+        assert self.indigo is not None
         self.frame.blit(self.indigo, (0, 0))
         if not self.flashes:
             return None
@@ -438,29 +461,26 @@ class Jungle:
 class GameObject:
     """Базовый класс для игровых объектов."""
 
-    def __init__(
-            self,
-            body_color: tuple[int, int, int] = BOARD_BACKGROUND_COLOR
-    ):
+    def __init__(self, body_color: Color = BOARD_BACKGROUND_COLOR) -> None:
         """Задаёт цвет и помещает объект в центр поля."""
-        self.position: tuple[int, int] = (
+        self.position: Point = (
             GRID_WIDTH // 2 * GRID_SIZE, GRID_HEIGHT // 2 * GRID_SIZE
         )
-        self.body_color = body_color
+        self.body_color: Color = body_color
 
-    def draw(self):
+    def draw(self) -> None:
         """Отрисовывает объект на экране."""
 
 
 class Apple(GameObject):
     """Яблоко, которое появляется в свободной клетке поля."""
 
-    def __init__(self, occupied_cells=()):
+    def __init__(self, occupied_cells: Iterable[Point] = ()) -> None:
         """Задаёт цвет и начальное положение яблока."""
         super().__init__(APPLE_COLOR)
         self.randomize_position(occupied_cells)
 
-    def randomize_position(self, occupied_cells=()):
+    def randomize_position(self, occupied_cells: Iterable[Point] = ()) -> None:
         """Выбирает свободную клетку, если поле ещё не заполнено."""
         free_cells = CELLS.difference(occupied_cells)
         if free_cells:
@@ -469,7 +489,7 @@ class Apple(GameObject):
                 'APPLE position=%s free=%d', self.position, len(free_cells)
             )
 
-    def draw(self, time_ms=0):
+    def draw(self, time_ms: int = 0) -> None:
         """Проводит блик по яблоку раз в две секунды."""
         frame = time_ms % 2000 // 90
         image = apple_sprite(frame if frame < 4 else 0, self.body_color)
@@ -479,47 +499,47 @@ class Apple(GameObject):
 class Snake(GameObject):
     """Змейка, которая растёт после каждого съеденного яблока."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Создаёт змейку из одной клетки и слой для её отрисовки."""
         super().__init__(SNAKE_COLOR)
-        self.layer = pg.Surface(screen.get_size(), pg.SRCALPHA)
+        self.layer: pg.Surface = pg.Surface(screen.get_size(), pg.SRCALPHA)
         self.reset(RIGHT)
 
-    def reset(self, direction=None):
+    def reset(self, direction: Direction | None = None) -> None:
         """Возвращает змейку в центр, по умолчанию выбирая случайный курс."""
-        self.length = 1
-        self.positions: list[tuple[int, int]] = [self.position]
-        self.direction: tuple[int, int] = direction or choice(
+        self.length: int = 1
+        self.positions: list[Point] = [self.position]
+        self.direction: Direction = direction or choice(
             (UP, DOWN, LEFT, RIGHT)
         )
-        self.next_direction: tuple[int, int] | None = None
-        self.queued_direction: tuple[int, int] | None = None
-        self.last: tuple[int, int] | None = None
+        self.next_direction: Direction | None = None
+        self.queued_direction: Direction | None = None
+        self.last: Point | None = None
         self.layer.fill((0, 0, 0, 0))
-        self.body_changed = True
+        self.body_changed: bool = True
 
     @property
-    def score(self):
+    def score(self) -> int:
         """Возвращает количество съеденных яблок."""
         return self.length - 1
 
-    def get_speed(self):
+    def get_speed(self) -> float:
         """Ускоряет змейку всё меньше с каждым следующим яблоком."""
         progress = self.score / (self.score + SPEED_FACTOR)
         return START_SPEED + (MAX_SPEED - START_SPEED) * progress
 
-    def get_head_position(self):
+    def get_head_position(self) -> Point:
         """Возвращает координаты головы змейки."""
         return self.positions[0]
 
-    def update_direction(self):
+    def update_direction(self) -> None:
         """Обновляет направление движения змейки."""
         if self.next_direction:
             self.direction = self.next_direction
             self.next_direction = self.queued_direction
             self.queued_direction = None
 
-    def move(self, apple_position=None):
+    def move(self, apple_position: Point | None = None) -> None:
         """Перемещает змейку, сохраняя хвост при съедании яблока."""
         head = self.get_head_position()
         new_head = (
@@ -549,7 +569,7 @@ class Snake(GameObject):
                 self.direction, self.score, self.last
             )
 
-    def hit_body(self):
+    def hit_body(self) -> bool:
         """Проверяет столкновение змейки с собой."""
         head = self.get_head_position()
         if self.positions.count(head) == 1:
@@ -559,12 +579,12 @@ class Snake(GameObject):
         logger.debug('BODY positions=%s', self.positions)
         return True
 
-    def draw_segment(self, image, position):
+    def draw_segment(self, image: pg.Surface, position: Point) -> None:
         """Заменяет сегмент целиком, включая прозрачные углы спрайта."""
         self.layer.fill((0, 0, 0, 0), image.get_rect(topleft=position))
         self.layer.blit(image, position)
 
-    def draw_body(self):
+    def draw_body(self) -> None:
         """Обновляет сегменты от шеи до кончика хвоста после шага."""
         for index in range(1, len(self.positions)):
             position = self.positions[index]
@@ -576,7 +596,7 @@ class Snake(GameObject):
             self.draw_segment(image, position)
         self.body_changed = False
 
-    def draw(self, time_ms=0):
+    def draw(self, time_ms: int = 0) -> None:
         """Анимирует голову независимо от частоты движения змейки."""
         if self.body_changed:
             self.draw_body()
@@ -587,7 +607,7 @@ class Snake(GameObject):
         screen.blit(self.layer, (0, 0))
 
 
-def handle_keys(snake, key):
+def handle_keys(snake: Snake, key: int) -> None:
     """Запоминает до двух поворотов, по одному на каждый шаг."""
     direction = ARROWS.get(key)
     current = snake.next_direction or snake.direction
@@ -605,12 +625,12 @@ def handle_keys(snake, key):
         snake.next_direction = direction
 
 
-def is_name_character(char):
+def is_name_character(char: str) -> bool:
     """Разрешает в имени буквы, цифры и знак подчёркивания."""
     return char.isalnum() or char == '_'
 
 
-def is_valid_name(name):
+def is_valid_name(name: str) -> bool:
     """Проверяет длину и символы сохранённого имени."""
     return (
         1 <= len(name) <= MAX_NAME_LENGTH
@@ -618,7 +638,7 @@ def is_valid_name(name):
     )
 
 
-def load_player_name():
+def load_player_name() -> str:
     """Возвращает последнее подтверждённое имя или пустую строку."""
     try:
         name = PLAYER_FILE.read_text(encoding='utf-8')
@@ -630,7 +650,7 @@ def load_player_name():
     return name if is_valid_name(name) else ''
 
 
-def save_player_name(name):
+def save_player_name(name: str) -> None:
     """Запоминает имя игрока независимо от набранных очков."""
     try:
         PLAYER_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -639,7 +659,7 @@ def save_player_name(name):
         logger.warning('Не удалось сохранить имя игрока')
 
 
-def load_scores():
+def load_scores() -> Scores:
     """Читает личные рекорды из локального файла."""
     try:
         scores = json.loads(SCORES_FILE.read_text(encoding='utf-8'))
@@ -661,7 +681,7 @@ def load_scores():
     }
 
 
-def save_scores(scores):
+def save_scores(scores: Scores) -> bool:
     """Записывает рекорды и сообщает, удалось ли сохранить файл."""
     try:
         SCORES_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -679,29 +699,29 @@ def save_scores(scores):
 class Arcade:
     """Хранит состояние экранов, имя игрока и таблицу рекордов."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Готовит главное меню и загружает рекорды игроков."""
-        self.state = 'menu'
-        self.resume: str | None = None
-        self.player = load_player_name()
-        self.name = ''
-        self.scores = load_scores()
-        self.saved = True
-        self.elapsed = 0.0
-        self.animation_ms = 0
-        self.jungle = Jungle()
-        self.result = ''
-        self.new_best = False
-        self.caption = ''
-        self.restart_state = 'play'
+        self.state: GameState = 'menu'
+        self.resume: GameState | None = None
+        self.player: str = load_player_name()
+        self.name: str = ''
+        self.scores: Scores = load_scores()
+        self.saved: bool = True
+        self.elapsed: float = 0.0
+        self.animation_ms: int = 0
+        self.jungle: Jungle = Jungle()
+        self.result: str = ''
+        self.new_best: bool = False
+        self.caption: str = ''
+        self.restart_state: GameState = 'play'
 
-    def set_caption(self, caption):
+    def set_caption(self, caption: str) -> None:
         """Обновляет заголовок окна при изменении текста."""
         if caption != self.caption:
             pg.display.set_caption(caption)
             self.caption = caption
 
-    def update_timer(self, delta):
+    def update_timer(self, delta: int) -> None:
         """Отсчитывает время движения или паузы перед новой партией."""
         if self.state in ('play', 'over'):
             self.elapsed += delta
@@ -712,7 +732,7 @@ class Arcade:
             self.elapsed = 0.0
             logger.info('RESTART')
 
-    def finish(self, score, won):
+    def finish(self, score: int, won: bool) -> None:
         """Фиксирует результат до сброса змейки."""
         self.new_best = score > self.scores.get(self.player, 0)
         if self.new_best:
@@ -725,7 +745,7 @@ class Arcade:
                     self.new_best)
         self.elapsed = 0.0
 
-    def open_menu(self):
+    def open_menu(self) -> None:
         """Открывает меню или возвращает игрока к прерванной партии."""
         if self.state == 'menu' and self.resume:
             self.state = self.resume
@@ -735,14 +755,14 @@ class Arcade:
                 self.resume = self.state
             self.state = 'menu'
 
-    def lose_focus(self):
+    def lose_focus(self) -> None:
         """Ставит на паузу текущую партию или следующую после поражения."""
         if self.state == 'play':
             self.state = 'pause'
         elif self.state == 'over':
             self.restart_state = 'pause'
 
-    def menu_event(self, event):
+    def menu_event(self, event: pg.event.Event) -> bool:
         """Редактирует имя и сообщает о нажатии кнопки меню."""
         if event.type == pg.KEYDOWN:
             if event.key == pg.K_ESCAPE:
@@ -758,7 +778,7 @@ class Arcade:
             return event.button == 1 and BUTTON.collidepoint(event.pos)
         return False
 
-    def start_game(self):
+    def start_game(self) -> bool:
         """Открывает ввод имени или начинает партию после подтверждения."""
         if self.state != 'name':
             self.name = self.player
@@ -774,7 +794,7 @@ class Arcade:
         self.elapsed = 0.0
         return True
 
-    def handle_event(self, event, snake):
+    def handle_event(self, event: pg.event.Event, snake: Snake) -> bool:
         """Обрабатывает событие и сообщает о начале партии."""
         if event.type in (pg.WINDOWFOCUSLOST, pg.WINDOWMINIMIZED):
             self.lose_focus()
@@ -794,15 +814,15 @@ class Arcade:
 
 
 @lru_cache
-def get_font(size):
+def get_font(size: int) -> pg.font.Font:
     """Загружает встроенный шрифт один раз для каждого размера."""
     return pg.font.Font(None, size)
 
 
 def draw_text(
-        text, center_y, color=WHITE, size=24, center_x=SCREEN_WIDTH // 2,
-        scale=1
-):
+        text: str, center_y: int, color: Color | pg.Color = WHITE,
+        size: int = 24, center_x: int = SCREEN_WIDTH // 2, scale: int = 1
+) -> None:
     """Рисует надпись по центру с пиксельным масштабированием."""
     image = get_font(size).render(text, False, color)
     if scale > 1:
@@ -810,7 +830,7 @@ def draw_text(
     screen.blit(image, image.get_rect(center=(center_x, center_y)))
 
 
-def draw_menu(game):
+def draw_menu(game: Arcade) -> None:
     """Рисует аркадное меню, ввод имени или экран победы."""
     blink = pg.time.get_ticks() // 450 % 2
     entering = game.state == 'name'
@@ -856,7 +876,7 @@ def draw_menu(game):
     draw_text(hint, 448, BORDER_COLOR if game.saved else PINK)
 
 
-def draw_frame(game, snake, apple):
+def draw_frame(game: Arcade, snake: Snake, apple: Apple) -> None:
     """Обновляет кадр и выводит счёт в заголовке окна."""
     if game.state in ('play', 'pause'):
         game.jungle.draw(game.animation_ms)
@@ -885,7 +905,7 @@ def draw_frame(game, snake, apple):
         draw_menu(game)
 
 
-def main():
+def main() -> None:
     """Запускает основной игровой цикл."""
     pg.init()
     set_window_icon()
