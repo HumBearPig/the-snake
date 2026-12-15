@@ -61,6 +61,7 @@ SCALES: Palette = (
 ANGLES: dict[Direction, int] = {RIGHT: 0, UP: 90, LEFT: 180, DOWN: 270}
 
 # Частота кадров и скорость движения в клетках за секунду.
+MS_PER_SECOND: int = 1000
 SPEED: int = 60
 START_SPEED: int = 2
 MAX_SPEED: int = 8
@@ -76,22 +77,43 @@ ARROWS: dict[int, Direction] = {
     pg.K_LEFT: LEFT,
     pg.K_RIGHT: RIGHT,
 }
+
 SCORES_FILE: Path = Path.home() / '.the_snake' / 'scores.json'
 PLAYER_FILE: Path = SCORES_FILE.with_name('player.txt')
 LOG_FILE: Path = SCORES_FILE.with_name('game.log')
+LOG_MAX_BYTES: int = 1024 * 1024
+LOG_BACKUP_COUNT: int = 2
 logger: logging.Logger = logging.getLogger(__name__)
+
 BUTTON: pg.Rect = pg.Rect(200, 151, 240, 46)
 GOLD: Color = (255, 210, 72)
 MINT: Color = (99, 255, 143)
 WHITE: Color = (229, 241, 255)
 PINK: Color = (255, 94, 138)
-RESTART_DELAY: int = 1000
+MENU_BLINK_INTERVAL_MS: int = 450
+RESTART_DELAY_MS: int = 1000
 GAME_OVER_FADE_MS: int = 300
 MAX_NAME_LENGTH: int = 12
 
+# Анимации яблока и змейки.
+APPLE_SHINE_PERIOD_MS: int = 2000
+APPLE_SHINE_FRAME_MS: int = 90
+APPLE_SHINE_X: tuple[int, ...] = (4, 5, 6, 5)
+BLINK_PERIOD_MS: int = 4100
+BLINK_DURATION_MS: int = 120
+TONGUE_PERIOD_MS: int = 2700
+TONGUE_FRAME_MS: int = 65
+TONGUE_LENGTHS: tuple[int, ...] = (1, 3, 3, 1, 0)
+
 ASSETS: Path = Path(__file__).resolve().parent / 'assets'
-SCENE_INTERVAL: int = 85
-FLASH_PERIOD: int = 8000
+SCENE_INTERVAL_MS: int = 85
+SUN_ANGLE_MS_PER_RADIAN: int = 5300
+SUN_BRIGHTNESS_MS_PER_RADIAN: int = 2100
+RIPPLE_SPEED_RANGE: tuple[float, float] = (1.2, 2.0)
+FIRST_FLASH_DELAY_MS: int = 1500
+FLASH_PERIOD_MS: int = 8000
+FLASH_FRAME_MS: int = 1
+
 # Центр русла (x, y) и расстояние до берега на каждом изгибе.
 STREAM: tuple[tuple[int, int, int], ...] = (
     (334, 273, 3), (354, 277, 5), (368, 281, 7), (353, 285, 8),
@@ -118,11 +140,12 @@ clock: pg.time.Clock = pg.time.Clock()
 
 
 def setup_logging(debug: bool = False) -> None:
-    """Включает журнал с двумя архивами и необязательной отладкой."""
+    """Настраивает ротацию журнала и уровень детализации записей."""
     try:
         LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         handler = RotatingFileHandler(
-            LOG_FILE, maxBytes=1024 * 1024, backupCount=2, encoding='utf-8'
+            LOG_FILE, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUP_COUNT,
+            encoding='utf-8'
         )
     except OSError:
         logger.warning('Не удалось открыть журнал', exc_info=True)
@@ -173,7 +196,7 @@ def apple_sprite(frame: int, color: Color) -> pg.Surface:
         '....011100001110',
         '.....000....000',
     ), palette)
-    highlight_x = (4, 5, 6, 5)[frame]
+    highlight_x = APPLE_SHINE_X[frame]
     image.fill(palette[5], (highlight_x, 7, 3, 2))
     image.fill(palette[5], (highlight_x - 1, 9, 2, 2))
     if frame == 2:
@@ -366,7 +389,7 @@ class Jungle:
             (
                 water.uniform(0, len(STREAM) - 1),
                 water.uniform(-0.8, 0.8),
-                water.uniform(1.2, 2.0),
+                water.uniform(*RIPPLE_SPEED_RANGE),
             )
             for _ in range(170)
         ]
@@ -396,26 +419,27 @@ class Jungle:
         if self.sunlight is None:
             self.frame.blit(self.amber, (0, 0))
             return None
-        angle = sin(time_ms / 5300)
+        angle = sin(time_ms / SUN_ANGLE_MS_PER_RADIAN)
         width = round(SCREEN_WIDTH * (1 + 0.22 * angle))
         rays = pg.transform.smoothscale(
             self.sunlight, (width, SCREEN_HEIGHT)
         )
         # Просвет в кроне остаётся на месте, тени на земле смещаются.
         offset = round(0.86 * (SCREEN_WIDTH - width))
-        rays.set_alpha(round(205 + 50 * sin(time_ms / 2100)))
+        brightness = sin(time_ms / SUN_BRIGHTNESS_MS_PER_RADIAN)
+        rays.set_alpha(round(205 + 50 * brightness))
         self.frame.fill(BOARD_BACKGROUND_COLOR)
         self.frame.blit(rays, (offset, 0))
         self.frame.blit(self.canopy, (0, 0),
                         special_flags=pg.BLEND_RGB_MULT)
         self.frame.blit(self.amber, (0, 0), special_flags=pg.BLEND_RGB_ADD)
-        return SCENE_INTERVAL
+        return SCENE_INTERVAL_MS
 
     def stream(self, time_ms: int) -> int:
         """Ведёт блики от истока к переднему плану между берегами."""
         assert self.teal is not None
         self.frame.fill(BOARD_BACKGROUND_COLOR)
-        seconds = time_ms / 1000
+        seconds = time_ms / MS_PER_SECOND
         for start, side, speed in self.ripples:
             distance = (start + seconds * speed) % (len(STREAM) - 1)
             segment_index = int(distance)
@@ -439,23 +463,23 @@ class Jungle:
                     color, (ripple_x - width / 4, ripple_y, width / 2, 1)
                 )
         self.frame.blit(self.teal, (0, 0), special_flags=pg.BLEND_RGB_ADD)
-        return SCENE_INTERVAL
+        return SCENE_INTERVAL_MS
 
     def storm(self, time_ms: int) -> int | None:
-        """Показывает молнию через 1,5 с, затем каждые 8 с."""
+        """Чередует вспышки молний с неподвижным ночным фоном."""
         assert self.indigo is not None
         self.frame.blit(self.indigo, (0, 0))
         if not self.flashes:
             return None
-        number, phase = divmod(time_ms - 1500, FLASH_PERIOD)
+        number, phase = divmod(time_ms - FIRST_FLASH_DELAY_MS, FLASH_PERIOD_MS)
         for (start, low), (end, high) in pairwise(FLASH):
             if start <= phase < end:
                 ratio = (phase - start) / (end - start)
                 flash = self.flashes[number % len(self.flashes)]
                 flash.set_alpha(round(pg.math.lerp(low, high, ratio)))
                 self.frame.blit(flash, (0, 0))
-                return 1
-        return FLASH_PERIOD - phase
+                return FLASH_FRAME_MS
+        return FLASH_PERIOD_MS - phase
 
 
 class GameObject:
@@ -490,9 +514,11 @@ class Apple(GameObject):
             )
 
     def draw(self, time_ms: int = 0) -> None:
-        """Проводит блик по яблоку раз в две секунды."""
-        frame = time_ms % 2000 // 90
-        image = apple_sprite(frame if frame < 4 else 0, self.body_color)
+        """Периодически проводит блик по яблоку."""
+        frame = time_ms % APPLE_SHINE_PERIOD_MS // APPLE_SHINE_FRAME_MS
+        if frame >= len(APPLE_SHINE_X):
+            frame = 0
+        image = apple_sprite(frame, self.body_color)
         screen.blit(image, self.position)
 
 
@@ -600,8 +626,10 @@ class Snake(GameObject):
         """Анимирует голову независимо от частоты движения змейки."""
         if self.body_changed:
             self.draw_body()
-        blink = time_ms % 4100 >= 3980
-        tongue = (1, 3, 3, 1, 0)[min(4, time_ms % 2700 // 65)]
+        blink_phase = time_ms % BLINK_PERIOD_MS
+        blink = blink_phase >= BLINK_PERIOD_MS - BLINK_DURATION_MS
+        frame = time_ms % TONGUE_PERIOD_MS // TONGUE_FRAME_MS
+        tongue = TONGUE_LENGTHS[min(frame, len(TONGUE_LENGTHS) - 1)]
         head = head_sprite(self.direction, self.length == 1, blink, tongue)
         self.draw_segment(head, self.get_head_position())
         screen.blit(self.layer, (0, 0))
@@ -727,7 +755,7 @@ class Arcade:
             self.elapsed += delta
         if self.state == 'play':
             self.animation_ms += delta
-        if self.state == 'over' and self.elapsed >= RESTART_DELAY:
+        if self.state == 'over' and self.elapsed >= RESTART_DELAY_MS:
             self.state = self.restart_state
             self.elapsed = 0.0
             logger.info('RESTART')
@@ -832,7 +860,7 @@ def draw_text(
 
 def draw_menu(game: Arcade) -> None:
     """Рисует аркадное меню, ввод имени или экран победы."""
-    blink = pg.time.get_ticks() // 450 % 2
+    blink = pg.time.get_ticks() // MENU_BLINK_INTERVAL_MS % 2
     entering = game.state == 'name'
     title = 'ПОБЕДА!' if game.state == 'win' else 'SNAKE'
     draw_text(title, 63, (16, 75, 87), 27, scale=4)
@@ -933,7 +961,7 @@ def main() -> None:
         # При сворачивании окна и возврате пропускаем задержку кадра.
         if game.state == frame_state:
             game.update_timer(delta)
-        interval = 1000 / snake.get_speed()
+        interval = MS_PER_SECOND / snake.get_speed()
         if game.state == 'play' and game.elapsed >= interval:
             game.elapsed %= interval
             snake.update_direction()
