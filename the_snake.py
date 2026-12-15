@@ -39,17 +39,32 @@ DOWN: Direction = (0, 1)
 LEFT: Direction = (-1, 0)
 RIGHT: Direction = (1, 0)
 
-# Чёрный цвет фона.
+# Фон игрового поля и прозрачность слоя спрайтов.
 BOARD_BACKGROUND_COLOR: Color = (0, 0, 0)
+TRANSPARENT: tuple[int, int, int, int] = (0, 0, 0, 0)
 
 # Цвет границы ячейки.
 BORDER_COLOR: Color = (93, 216, 228)
 
-# Цвет яблока.
+# Палитра яблока.
 APPLE_COLOR: Color = (255, 48, 56)
+APPLE_PALETTE: Palette = (
+    '#670F28',
+    '#A5122F',
+    '#D61F35',
+    APPLE_COLOR,
+    '#FF7770',
+    '#FFF1D6',
+    '#A66937',
+    '#5C3521',
+    '#37AE32',
+    '#ACF64E',
+)
 
-# Цвет змейки.
+# Палитра змейки.
 SNAKE_COLOR: Color = (66, 214, 50)
+EYE_DARK: Color = (16, 24, 32)
+EYE_WHITE: Color = (255, 255, 255)
 SCALES: Palette = (
     '#084522',
     '#13762D',
@@ -90,6 +105,7 @@ GOLD: Color = (255, 210, 72)
 MINT: Color = (99, 255, 143)
 WHITE: Color = (229, 241, 255)
 PINK: Color = (255, 94, 138)
+TITLE_SHADOW: Color = (16, 75, 87)
 MENU_BLINK_INTERVAL_MS: int = 450
 RESTART_DELAY_MS: int = 1000
 GAME_OVER_FADE_MS: int = 300
@@ -157,6 +173,13 @@ def setup_logging(debug: bool = False) -> None:
     logger.setLevel(logging.DEBUG if debug else logging.INFO)
 
 
+def sprite_palette(palette: Palette, color: Color) -> Palette:
+    """Подставляет цвет объекта для пикселей с кодом 3."""
+    if color == palette[3]:
+        return palette
+    return (*palette[:3], color, *palette[4:])
+
+
 def pixel_art(rows: tuple[str, ...], palette: Palette) -> pg.Surface:
     """Собирает прозрачный спрайт из рядов пикселей."""
     image = pg.Surface((SPRITE_SIZE, SPRITE_SIZE), pg.SRCALPHA)
@@ -170,10 +193,7 @@ def pixel_art(rows: tuple[str, ...], palette: Palette) -> pg.Surface:
 @lru_cache
 def apple_sprite(frame: int, color: Color) -> pg.Surface:
     """Рисует яблоко с листом и движущимся бликом."""
-    palette = (
-        '#670F28', '#A5122F', '#D61F35', color, '#FF7770',
-        '#FFF1D6', '#A66937', '#5C3521', '#37AE32', '#ACF64E',
-    )
+    palette = sprite_palette(APPLE_PALETTE, color)
     image = pixel_art((
         '.......76....88888',
         '........76..89998',
@@ -232,16 +252,16 @@ def head_sprite(
         '.....0000000',
     ), SCALES)
     if is_single:
-        image.fill((0, 0, 0, 0), (0, 0, 1, SPRITE_SIZE))
+        image.fill(TRANSPARENT, (0, 0, 1, SPRITE_SIZE))
     else:
         image.fill(SCALES[3], (0, 5, 2, 10))
     for eye_y in (5, 14):
-        image.fill('#101820', (8, eye_y, 6, 1))
+        image.fill(EYE_DARK, (8, eye_y, 6, 1))
         if not blink:
-            pg.draw.rect(image, '#101820', (8, eye_y - 3, 6, 6),
+            pg.draw.rect(image, EYE_DARK, (8, eye_y - 3, 6, 6),
                          border_radius=2)
-            image.fill('#FFFFFF', (9, eye_y - 2, 4, 4))
-            image.fill('#101820', (11, eye_y - 1, 2, 3))
+            image.fill(EYE_WHITE, (9, eye_y - 2, 4, 4))
+            image.fill(EYE_DARK, (11, eye_y - 1, 2, 3))
     if tongue:
         image.fill(PINK, (16, 9, tongue, 2))
         image.set_at((16 + tongue, 8), PINK)
@@ -275,7 +295,7 @@ def body_sprite(
 ) -> pg.Surface:
     """Создаёт прямой сегмент, изгиб или заострённый кончик хвоста."""
     image = pg.Surface((SPRITE_SIZE, SPRITE_SIZE), pg.SRCALPHA)
-    palette = (*SCALES[:3], color, *SCALES[4:])
+    palette = sprite_palette(SCALES, color)
     gradient = [
         palette[int(color_index)] for color_index in '0454433333322210'
     ]
@@ -541,7 +561,7 @@ class Snake(GameObject):
         self.next_direction: Direction | None = None
         self.queued_direction: Direction | None = None
         self.last: Point | None = None
-        self.layer.fill((0, 0, 0, 0))
+        self.layer.fill(TRANSPARENT)
         self.body_changed: bool = True
 
     @property
@@ -581,7 +601,7 @@ class Snake(GameObject):
         if len(self.positions) > self.length:
             self.last = self.positions.pop()
             last_rect = pg.Rect(self.last, (GRID_SIZE, GRID_SIZE))
-            self.layer.fill((0, 0, 0, 0), last_rect)
+            self.layer.fill(TRANSPARENT, last_rect)
         else:
             self.last = None
         if logger.isEnabledFor(logging.DEBUG):
@@ -607,7 +627,7 @@ class Snake(GameObject):
 
     def draw_segment(self, image: pg.Surface, position: Point) -> None:
         """Заменяет сегмент целиком, включая прозрачные углы спрайта."""
-        self.layer.fill((0, 0, 0, 0), image.get_rect(topleft=position))
+        self.layer.fill(TRANSPARENT, image.get_rect(topleft=position))
         self.layer.blit(image, position)
 
     def draw_body(self) -> None:
@@ -863,7 +883,7 @@ def draw_menu(game: Arcade) -> None:
     blink = pg.time.get_ticks() // MENU_BLINK_INTERVAL_MS % 2
     entering = game.state == 'name'
     title = 'ПОБЕДА!' if game.state == 'win' else 'SNAKE'
-    draw_text(title, 63, (16, 75, 87), 27, scale=4)
+    draw_text(title, 63, TITLE_SHADOW, 27, scale=4)
     draw_text(title, 55, GOLD if game.state == 'win' else MINT, 27, scale=4)
     if entering:
         draw_text(game.name + ('_' if blink else ''), 121, GOLD, 34)
