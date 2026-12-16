@@ -1,7 +1,7 @@
 import json
 import logging
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from functools import lru_cache
 from itertools import pairwise
 from logging.handlers import RotatingFileHandler
@@ -17,6 +17,7 @@ Direction = Point
 Color = tuple[int, int, int]
 Palette = tuple[Color | str, ...]
 Scores = dict[str, int]
+Bindings = dict[str, int]
 GameState = Literal['menu', 'name', 'play', 'pause', 'over', 'win']
 Scene = Callable[[int], int | None]
 Ripple = tuple[float, float, float]
@@ -86,14 +87,29 @@ CELLS: set[Point] = {
     for column in range(GRID_WIDTH)
     for row in range(GRID_HEIGHT)
 }
-ARROWS: dict[int, Direction] = {
-    pg.K_UP: UP,
-    pg.K_DOWN: DOWN,
-    pg.K_LEFT: LEFT,
-    pg.K_RIGHT: RIGHT,
+
+# Действия в игре и исходная раскладка.
+DIRECTIONS: dict[str, Direction] = {
+    'up': UP, 'down': DOWN, 'left': LEFT, 'right': RIGHT,
+}
+DEFAULT_BINDINGS: Bindings = {
+    'up': pg.K_UP, 'down': pg.K_DOWN,
+    'left': pg.K_LEFT, 'right': pg.K_RIGHT,
+    'pause': pg.K_PAUSE, 'scene': pg.K_F2, 'menu': pg.K_HOME,
+}
+ACTION_LABELS: dict[str, str] = {
+    'up': 'Вверх', 'down': 'Вниз', 'left': 'Влево', 'right': 'Вправо',
+    'pause': 'Пауза', 'scene': 'Сменить фон', 'menu': 'Меню',
+}
+RESERVED_KEYS: set[int] = {
+    pg.K_RETURN, pg.K_KP_ENTER, pg.K_ESCAPE, pg.K_F1,
+    pg.K_LCTRL, pg.K_RCTRL, pg.K_LALT, pg.K_RALT,
+    pg.K_LGUI, pg.K_RGUI, pg.K_NUMLOCK, pg.K_CAPSLOCK, pg.K_SCROLLLOCK,
 }
 
 SCORES_FILE: Path = Path.home() / '.the_snake' / 'scores.json'
+# Символ @ недопустим в имени игрока даже в старом формате рекордов.
+BINDINGS_FIELD: str = '@controls'
 PLAYER_FILE: Path = SCORES_FILE.with_name('player.txt')
 LOG_FILE: Path = SCORES_FILE.with_name('game.log')
 LOG_MAX_BYTES: int = 1024 * 1024
@@ -101,11 +117,22 @@ LOG_BACKUP_COUNT: int = 2
 logger: logging.Logger = logging.getLogger(__name__)
 
 BUTTON: pg.Rect = pg.Rect(200, 151, 240, 46)
+GEAR_BUTTON: pg.Rect = pg.Rect(SCREEN_WIDTH - 68, 16, 52, 52)
+CONTROL_BUTTONS: dict[str, pg.Rect] = {
+    action: pg.Rect(126, 87 + index * 38, 388, 34)
+    for index, action in enumerate(DEFAULT_BINDINGS)
+}
+CONTROL_BUTTONS['reset'] = pg.Rect(126, 388, 196, 39)
+CONTROL_BUTTONS['done'] = pg.Rect(336, 388, 178, 39)
+CONTROL_ITEMS: tuple[str, ...] = tuple(CONTROL_BUTTONS)
 GOLD: Color = (255, 210, 72)
 MINT: Color = (99, 255, 143)
 WHITE: Color = (229, 241, 255)
 PINK: Color = (255, 94, 138)
 TITLE_SHADOW: Color = (16, 75, 87)
+KEY_BACKGROUND: Color = (9, 33, 43)
+GEAR_PALETTE: Palette = (TITLE_SHADOW, BORDER_COLOR, MINT, WHITE)
+GEAR_HOVER_PALETTE: Palette = (TITLE_SHADOW, GOLD, GOLD, WHITE)
 MENU_BLINK_INTERVAL_MS: int = 450
 RESTART_DELAY_MS: int = 1000
 GAME_OVER_FADE_MS: int = 300
@@ -188,6 +215,35 @@ def pixel_art(rows: tuple[str, ...], palette: Palette) -> pg.Surface:
             if pixel != '.':
                 image.set_at((pixel_x, pixel_y), palette[int(pixel)])
     return image
+
+
+@lru_cache
+def gear_sprite(hover: bool) -> pg.Surface:
+    """Рисует шестерёнку с восемью зубцами и бликом на верхней кромке."""
+    palette = GEAR_HOVER_PALETTE if hover else GEAR_PALETTE
+    image = pixel_art((
+        '........3333........',
+        '........2221........',
+        '...33...2221...33...',
+        '..3223.322213.3221..',
+        '..2222322222122221..',
+        '...22222111111110...',
+        '....221100001110....',
+        '...32210....31110...',
+        '3332220......2111111',
+        '2222210......2111111',
+        '2222210......2111111',
+        '0001110......2110000',
+        '...31110....22110...',
+        '....211133332110....',
+        '...21111111111110...',
+        '..3211111111111111..',
+        '..2110.011110.0110..',
+        '...00...1111...00...',
+        '........1111........',
+        '........0000........',
+    ), palette)
+    return pg.transform.scale_by(image, 2)
 
 
 @lru_cache
@@ -693,9 +749,14 @@ class Snake(GameObject):
         screen.blit(self.layer, (0, 0))
 
 
-def handle_keys(snake: Snake, key: int) -> None:
+def handle_keys(
+        snake: Snake, key: int, bindings: Mapping[str, int] = DEFAULT_BINDINGS
+) -> None:
     """Запоминает до двух поворотов, по одному на каждый шаг."""
-    direction = ARROWS.get(key)
+    direction = next(
+        (turn for name, turn in DIRECTIONS.items() if bindings[name] == key),
+        None
+    )
     current = snake.next_direction or snake.direction
     if direction:
         logger.debug('INPUT turn=%s current=%s next=%s queued=%s', direction,
@@ -745,19 +806,53 @@ def save_player_name(name: str) -> None:
         logger.warning('Не удалось сохранить имя игрока')
 
 
-def load_scores() -> tuple[Scores, bool]:
-    """Возвращает доступные рекорды и признак полного чтения таблицы."""
+def is_bindable(key: object) -> bool:
+    """Принимает игровые клавиши, в том числе буквы других раскладок."""
+    if type(key) is not int or not 0 < key < 2 ** 31 or key in RESERVED_KEYS:
+        return False
+    if 128 <= key <= 0xffff:
+        return chr(key).isalpha()
+    return bool(pg.key.name(key))
+
+
+def valid_bindings(bindings: object) -> bool:
+    """Проверяет полноту раскладки и уникальность клавиш."""
+    return (
+        isinstance(bindings, dict)
+        and bindings.keys() == DEFAULT_BINDINGS.keys()
+        and all(is_bindable(key) for key in bindings.values())
+        and len(set(bindings.values())) == len(bindings)
+    )
+
+
+def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Не даёт повторному полю JSON незаметно заменить первое значение."""
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('Повторяющееся поле в файле рекордов')
+    return fields
+
+
+def load_progress() -> tuple[Scores, Bindings, bool]:
+    """Загружает рекорды и клавиши, запрещая запись при неполном чтении."""
+    defaults = DEFAULT_BINDINGS.copy()
     try:
-        scores = json.loads(SCORES_FILE.read_text(encoding='utf-8'))
+        data = SCORES_FILE.read_text(encoding='utf-8')
+        scores = json.loads(data, object_pairs_hook=unique_fields)
     except FileNotFoundError:
         logger.info('SCORES first launch')
-        return {}, True
+        return {}, defaults, True
     except (OSError, ValueError, RecursionError):
         logger.exception('SCORES read failed')
-        return {}, False
+        return {}, defaults, False
     if not isinstance(scores, dict):
         logger.warning('SCORES invalid format')
-        return {}, False
+        return {}, defaults, False
+    bindings = scores.pop(BINDINGS_FIELD, defaults)
+    loaded = valid_bindings(bindings)
+    if not loaded:
+        logger.warning('SCORES invalid bindings')
+        bindings = defaults
     valid_scores = {
         name: score
         for name, score in scores.items()
@@ -767,15 +862,18 @@ def load_scores() -> tuple[Scores, bool]:
     }
     if len(valid_scores) != len(scores):
         logger.warning('SCORES invalid entries')
-        return valid_scores, False
-    return valid_scores, True
+        loaded = False
+    return valid_scores, bindings, loaded
 
 
-def save_scores(scores: Scores) -> bool:
-    """Записывает рекорды и сообщает, удалось ли сохранить файл."""
+def save_progress(scores: Scores, bindings: Bindings) -> bool:
+    """Заменяет файл только после записи всей таблицы вместе с раскладкой."""
+    progress: dict[str, int | Bindings] = dict(scores)
+    if bindings != DEFAULT_BINDINGS:
+        progress[BINDINGS_FIELD] = bindings
     try:
         SCORES_FILE.parent.mkdir(parents=True, exist_ok=True)
-        data = json.dumps(scores, ensure_ascii=False, indent=2)
+        data = json.dumps(progress, ensure_ascii=False, indent=2)
         temp_file = SCORES_FILE.with_suffix('.tmp')
         temp_file.write_text(data, encoding='utf-8')
         temp_file.replace(SCORES_FILE)
@@ -784,6 +882,70 @@ def save_scores(scores: Scores) -> bool:
         return False
     logger.info('SCORES saved')
     return True
+
+
+class ControlsMenu:
+    """Редактирует копию раскладки до подтверждения изменений."""
+
+    def __init__(self, bindings: Bindings) -> None:
+        """Выбирает первое действие и запоминает текущую раскладку."""
+        self.bindings: Bindings = bindings.copy()
+        self.selected: str = CONTROL_ITEMS[0]
+        self.waiting: bool = False
+        self.notice: str = ''
+
+    def assign(self, key: int) -> None:
+        """Меняет клавиши местами, если новая уже используется."""
+        if key == pg.K_ESCAPE:
+            self.waiting = False
+            self.notice = ''
+            return
+        if not is_bindable(key):
+            self.notice = 'Клавиша недоступна. Выбери другую'
+            return
+        self.notice = ''
+        for action, bound in self.bindings.items():
+            if key == bound and action != self.selected:
+                self.bindings[action] = self.bindings[self.selected]
+                other = ACTION_LABELS[action]
+                current = ACTION_LABELS[self.selected]
+                self.notice = f'«{current}» и «{other}» обменялись клавишами'
+                break
+        self.bindings[self.selected] = key
+        self.waiting = False
+
+    def activate(self) -> Literal['save'] | None:
+        """Активирует выбранную строку и сообщает о нажатии «Готово»."""
+        self.notice = ''
+        self.waiting = self.selected in self.bindings
+        if self.selected == 'reset':
+            self.bindings = DEFAULT_BINDINGS.copy()
+            self.notice = 'Выбраны стандартные клавиши'
+        return 'save' if self.selected == 'done' else None
+
+    def handle_event(
+            self, event: pg.event.Event
+    ) -> Literal['save', 'cancel'] | None:
+        """Перемещает выбор и различает подтверждение и отмену."""
+        if event.type == pg.MOUSEBUTTONDOWN and event.button == 1:
+            for item, area in CONTROL_BUTTONS.items():
+                if area.collidepoint(event.pos):
+                    self.selected = item
+                    return self.activate()
+        if event.type != pg.KEYDOWN:
+            return None
+        if self.waiting:
+            self.assign(event.key)
+        elif event.key == pg.K_ESCAPE:
+            return 'cancel'
+        elif event.key in (pg.K_RETURN, pg.K_KP_ENTER):
+            return self.activate()
+        elif event.key in (pg.K_UP, pg.K_DOWN):
+            index = CONTROL_ITEMS.index(self.selected)
+            step = 1 if event.key == pg.K_DOWN else -1
+            self.selected = CONTROL_ITEMS[(index + step) % len(CONTROL_ITEMS)]
+            self.notice = ''
+        return None
 
 
 class Arcade:
@@ -795,8 +957,11 @@ class Arcade:
         self.resume: GameState | None = None
         self.player: str = load_player_name()
         self.name: str = ''
-        scores, loaded = load_scores()
+        scores, bindings, loaded = load_progress()
         self.scores: Scores = scores
+        self.bindings: Bindings = bindings
+        self.controls: ControlsMenu | None = None
+        self.pending_keys: Bindings = {}
         self.saved: bool = loaded
         self.elapsed: float = 0.0
         self.animation_ms: int = 0
@@ -823,26 +988,31 @@ class Arcade:
             self.elapsed = 0.0
             logger.info('RESTART')
 
-    def update_record(self, score: int) -> bool:
-        """Сверяет рекорды с диском и сообщает, улучшен ли результат."""
-        if self.saved and score <= self.scores.get(self.player, 0):
+    def update_progress(self, score: int = 0) -> bool:
+        """Сверяет обе части файла с диском и сообщает о новом рекорде."""
+        best_score = self.scores.get(self.player, 0)
+        if self.saved and not self.pending_keys and score <= best_score:
             return False
 
-        stored, loaded = load_scores()
+        stored, keys, loaded = load_progress()
         for name, best in stored.items():
             self.scores[name] = max(best, self.scores.get(name, 0))
 
         new_best = score > self.scores.get(self.player, 0)
         if new_best:
             self.scores[self.player] = score
-        self.saved = loaded
-        if loaded and self.scores != stored:
-            self.saved = save_scores(self.scores)
+        # Не затираем назначения, изменённые в другой копии игры.
+        bindings = keys | self.pending_keys
+        self.saved = loaded and valid_bindings(bindings)
+        if self.saved and (self.scores != stored or bindings != keys):
+            self.saved = save_progress(self.scores, bindings)
+        if self.saved:
+            self.pending_keys.clear()
         return new_best
 
     def finish(self, score: int, won: bool) -> None:
         """Фиксирует результат до сброса змейки."""
-        self.new_best = self.update_record(score)
+        self.new_best = self.update_progress(score)
         self.result = f'{self.player}  /  {score:04}'
         self.state = 'win' if won else 'over'
         self.restart_state = 'play'
@@ -870,7 +1040,9 @@ class Arcade:
     def menu_event(self, event: pg.event.Event) -> bool:
         """Редактирует имя и сообщает о нажатии кнопки меню."""
         if event.type == pg.KEYDOWN:
-            if event.key == pg.K_ESCAPE:
+            if self.state == 'menu' and event.key == pg.K_F1:
+                self.controls = ControlsMenu(self.bindings)
+            elif event.key == pg.K_ESCAPE:
                 self.state = 'menu'
             elif self.state == 'name' and event.key == pg.K_BACKSPACE:
                 self.name = self.name[:-1]
@@ -879,8 +1051,10 @@ class Arcade:
             for char in event.text:
                 if is_name_character(char):
                     self.name = (self.name + char)[:MAX_NAME_LENGTH]
-        if event.type == pg.MOUSEBUTTONDOWN:
-            return event.button == 1 and BUTTON.collidepoint(event.pos)
+        if event.type == pg.MOUSEBUTTONDOWN and event.button == 1:
+            if self.state == 'menu' and GEAR_BUTTON.collidepoint(event.pos):
+                self.controls = ControlsMenu(self.bindings)
+            return BUTTON.collidepoint(event.pos)
         return False
 
     def start_game(self) -> bool:
@@ -899,22 +1073,42 @@ class Arcade:
         self.elapsed = 0.0
         return True
 
+    def controls_event(self, event: pg.event.Event) -> None:
+        """Применяет настройки только после подтверждения игроком."""
+        assert self.controls is not None
+        result = self.controls.handle_event(event)
+        if result == 'save':
+            for action, key in self.controls.bindings.items():
+                if key != self.bindings[action]:
+                    self.pending_keys[action] = key
+            self.bindings = self.controls.bindings
+            self.update_progress()
+        if result:
+            self.controls = None
+
+    def play_key(self, key: int, snake: Snake) -> None:
+        """Выполняет игровое действие с учётом текущей раскладки."""
+        if key == self.bindings['pause']:
+            self.state = 'pause' if self.state == 'play' else 'play'
+        elif self.state == 'play' and key == self.bindings['scene']:
+            self.jungle.switch(self.animation_ms)
+        elif self.state == 'play':
+            handle_keys(snake, key, self.bindings)
+
     def handle_event(self, event: pg.event.Event, snake: Snake) -> bool:
         """Обрабатывает событие и сообщает о начале партии."""
-        if event.type in (pg.WINDOWFOCUSLOST, pg.WINDOWMINIMIZED):
+        if self.controls is not None:
+            self.controls_event(event)
+        elif event.type in (pg.WINDOWFOCUSLOST, pg.WINDOWMINIMIZED):
             self.lose_focus()
-        elif event.type == pg.KEYDOWN and event.key == pg.K_HOME:
+        elif (self.state != 'name' and event.type == pg.KEYDOWN
+              and event.key == self.bindings['menu']):
             self.open_menu()
         elif self.state in ('menu', 'name', 'win'):
             if self.menu_event(event):
                 return self.start_game()
-        elif event.type == pg.KEYDOWN and self.state != 'over':
-            if event.key == pg.K_PAUSE:
-                self.state = 'pause' if self.state == 'play' else 'play'
-            elif event.key == pg.K_F2 and self.state == 'play':
-                self.jungle.switch(self.animation_ms)
-            elif self.state == 'play':
-                handle_keys(snake, event.key)
+        elif event.type == pg.KEYDOWN and self.state in ('play', 'pause'):
+            self.play_key(event.key, snake)
         return False
 
 
@@ -935,8 +1129,76 @@ def draw_text(
     screen.blit(image, image.get_rect(center=(center_x, center_y)))
 
 
+def key_label(key: int) -> str:
+    """Возвращает название клавиши для подсказок и экрана управления."""
+    return pg.key.name(key, use_compat=False).upper()
+
+
+def draw_control(menu: ControlsMenu, action: str, mouse: Point) -> None:
+    """Выделяет выбранную строку и клавишу, ожидающую переназначения."""
+    area = CONTROL_BUTTONS[action]
+    selected = menu.selected == action
+    hover = area.collidepoint(mouse)
+    color = MINT if action == 'done' else BORDER_COLOR
+    if selected:
+        color = GOLD
+        draw_text('>', area.centery, color, 30, area.left - 17)
+    elif hover:
+        color = WHITE
+
+    if action not in menu.bindings:
+        pg.draw.rect(screen, color, area, 3)
+        label = 'ПО УМОЛЧАНИЮ' if action == 'reset' else 'ГОТОВО'
+        draw_text(label, area.centery, color, 24, area.centerx)
+        return
+
+    if selected or hover:
+        screen.fill(KEY_BACKGROUND, area)
+    waiting = selected and menu.waiting
+    label = '...' if waiting else key_label(menu.bindings[action])
+    cap = pg.Rect(area.right - 164, area.top + 2, 164, 30)
+    pg.draw.rect(screen, color, cap, 2)
+    draw_text(label, cap.centery, color, 22, cap.centerx)
+    draw_text(ACTION_LABELS[action], area.centery,
+              GOLD if selected else WHITE, 26, area.left + 107)
+
+
+def draw_controls(menu: ControlsMenu) -> None:
+    """Рисует настройки управления и подсказки для текущего выбора."""
+    draw_text('УПРАВЛЕНИЕ', 48, TITLE_SHADOW, 34, scale=2)
+    draw_text('УПРАВЛЕНИЕ', 43, MINT, 34, scale=2)
+    mouse = pg.mouse.get_pos()
+    for action in CONTROL_ITEMS:
+        draw_control(menu, action, mouse)
+    if menu.notice:
+        draw_text(menu.notice, 368, PINK if menu.waiting else MINT)
+    elif menu.waiting:
+        draw_text('Нажми новую клавишу', 368, GOLD)
+    hint = 'ESC  /  Отмена' if menu.waiting else (
+        'Вверх, вниз  /  Выбор      ENTER  /  ОК      ESC  /  Отмена'
+    )
+    draw_text(hint, 453, BORDER_COLOR, 21)
+
+
+def draw_gear() -> None:
+    """Подсвечивает вход в настройки при наведении мыши."""
+    hover = GEAR_BUTTON.collidepoint(pg.mouse.get_pos())
+    gear = gear_sprite(hover)
+    screen.blit(gear, gear.get_rect(center=GEAR_BUTTON.center))
+    draw_text('F1', GEAR_BUTTON.bottom + 5, GOLD if hover else BORDER_COLOR,
+              20, GEAR_BUTTON.centerx)
+    if hover:
+        draw_text('Клавиши', GEAR_BUTTON.centery, GOLD, 22,
+                  GEAR_BUTTON.left - 48)
+
+
 def draw_menu(game: Arcade) -> None:
     """Рисует аркадное меню, ввод имени или экран победы."""
+    if game.controls is not None:
+        draw_controls(game.controls)
+        return
+    if game.state == 'menu':
+        draw_gear()
     blink = pg.time.get_ticks() // MENU_BLINK_INTERVAL_MS % 2
     entering = game.state == 'name'
     title = 'ПОБЕДА!' if game.state == 'win' else 'SNAKE'
@@ -960,6 +1222,11 @@ def draw_menu(game: Arcade) -> None:
         draw_text(f'1–{MAX_NAME_LENGTH} символов: буквы, цифры и _', 292)
         draw_text('ENTER  /  Старт      ESC  /  Назад', 440, MINT)
         return
+    draw_leaders(game)
+
+
+def draw_leaders(game: Arcade) -> None:
+    """Показывает лучшие результаты и подсказку для возврата к игре."""
     draw_text('ЛУЧШИЕ ИГРОКИ', 235, BORDER_COLOR, 26)
     leaders = sorted(
         game.scores,
@@ -975,10 +1242,12 @@ def draw_menu(game: Arcade) -> None:
         draw_text('Поставьте первый рекорд!', 315)
     if game.result:
         draw_text('Последняя партия: ' + game.result, 412, MINT)
-    hint = 'HOME  /  Вернуться к партии' if game.resume else 'ENTER  /  Играть'
+    hint = 'ENTER  /  Играть'
+    if game.resume:
+        hint = key_label(game.bindings['menu']) + '  /  Вернуться к партии'
+    draw_text(hint, 442, BORDER_COLOR)
     if not game.saved:
-        hint = 'Файл рекордов недоступен. Новые рекорды пока в памяти'
-    draw_text(hint, 448, BORDER_COLOR if game.saved else PINK)
+        draw_text('Изменения пока не сохранены на диске', 465, PINK, 21)
 
 
 def draw_frame(game: Arcade, snake: Snake, apple: Apple) -> None:
@@ -995,7 +1264,8 @@ def draw_frame(game: Arcade, snake: Snake, apple: Apple) -> None:
         if game.state == 'pause':
             screen.fill(BOARD_BACKGROUND_COLOR, (0, 195, SCREEN_WIDTH, 90))
             draw_text('ПАУЗА', 225, GOLD, 30, scale=2)
-            draw_text('PAUSE  /  Продолжить', 264, MINT)
+            pause = key_label(game.bindings['pause'])
+            draw_text(f'{pause}  /  Продолжить', 264, MINT)
         return
     screen.fill(BOARD_BACKGROUND_COLOR)
     if game.state == 'over':
