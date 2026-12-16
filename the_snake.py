@@ -568,7 +568,7 @@ class Snake(GameObject):
         self.next_direction: Direction | None = None
         self.queued_direction: Direction | None = None
         self.last: Point | None = None
-        self.first_frame: bool = True
+        self.needs_full_redraw: bool = True
         self.body_changed: bool = True
 
     @property
@@ -597,27 +597,19 @@ class Snake(GameObject):
             self.next_direction = self.queued_direction
             self.queued_direction = None
 
-    def move(self, apple_position: Point | None = None) -> None:
-        """Перемещает змейку, сохраняя хвост при съедании яблока."""
+    def move(self) -> None:
+        """Перемещает змейку на клетку и запоминает прежний хвост."""
         head_x, head_y = self.get_head_position()
         dx, dy = self.direction
         new_x = (head_x + dx * GRID_SIZE) % BOARD_WIDTH
         new_y = (head_y + dy * GRID_SIZE) % BOARD_HEIGHT
         new_head = (new_x, new_y)
-        target_length = self.length
-        if new_head == apple_position:
-            target_length += 1
-
         self.positions.insert(0, new_head)
+        # При двух шагах без отрисовки last сохранит лишь последнюю клетку.
+        if self.body_changed and self.last is not None:
+            self.needs_full_redraw = True
+        self.last = self.positions.pop()
         self.body_changed = True
-        if self.length > target_length:
-            self.last = self.positions.pop()
-            last_rect = pg.Rect(self.last, (GRID_SIZE, GRID_SIZE))
-            self.layer.fill(TRANSPARENT, last_rect)
-        else:
-            self.last = None
-            logger.info('EAT score=%d speed=%.2f', self.score,
-                        self.get_speed())
         if logger.isEnabledFor(logging.DEBUG):
             wrapped = (
                 abs(head_x - new_x) > GRID_SIZE
@@ -628,6 +620,12 @@ class Snake(GameObject):
                 'WRAP' if wrapped else 'MOVE', (head_x, head_y), new_head,
                 self.direction, self.score, self.last
             )
+
+    def grow(self) -> None:
+        """Возвращает в тело последний сегмент после шага."""
+        if self.last is not None:
+            self.positions.append(self.last)
+            self.last = None
 
     def hit_body(self) -> bool:
         """Проверяет столкновение змейки с собой."""
@@ -645,7 +643,13 @@ class Snake(GameObject):
         self.layer.blit(image, position)
 
     def draw_body(self) -> None:
-        """Обновляет сегменты от шеи до кончика хвоста после шага."""
+        """Очищает устаревшие пиксели и рисует тело от шеи до хвоста."""
+        if self.needs_full_redraw:
+            self.layer.fill(TRANSPARENT)
+            self.needs_full_redraw = False
+        elif self.last is not None:
+            last_rect = pg.Rect(self.last, (GRID_SIZE, GRID_SIZE))
+            self.layer.fill(TRANSPARENT, last_rect)
         length = self.length
         for index in range(1, length):
             position = self.positions[index]
@@ -658,10 +662,7 @@ class Snake(GameObject):
         self.body_changed = False
 
     def draw(self, time_ms: int = 0) -> None:
-        """Рисует змейку, полностью очищая слой только в первом кадре."""
-        if self.first_frame:
-            self.layer.fill(TRANSPARENT)
-            self.first_frame = False
+        """Анимирует голову независимо от частоты движения змейки."""
         if self.body_changed:
             self.draw_body()
         blink_phase = time_ms % BLINK_PERIOD_MS
@@ -999,21 +1000,25 @@ def main() -> None:
             if previous != game.state:
                 logger.info('STATE %s -> %s', previous, game.state)
         # При сворачивании окна и возврате пропускаем задержку кадра.
-        if game.state == frame_state:
-            game.update_timer(delta)
+        game.update_timer(delta if game.state == frame_state else 0)
         interval = MS_PER_SECOND / snake.get_speed()
         if game.state == 'play' and game.elapsed >= interval:
             game.elapsed %= interval
             snake.update_direction()
-            snake.move(apple.position)
-            head = snake.get_head_position()
+            snake.move()
+            ate_apple = snake.get_head_position() == apple.position
+            if ate_apple:
+                snake.grow()
+                logger.info('EAT score=%d speed=%.2f', snake.score,
+                            snake.get_speed())
+
             won = snake.length == len(CELLS)
-            if won or snake.hit_body():
+            finished = won or snake.hit_body()
+            if finished:
                 game.finish(snake.score, won)
                 snake.reset()
                 screen.fill(BOARD_BACKGROUND_COLOR)
-                apple.randomize_position(snake.positions)
-            elif head == apple.position:
+            if ate_apple or finished:
                 apple.randomize_position(snake.positions)
 
         draw_frame(game, snake, apple)
