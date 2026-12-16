@@ -745,26 +745,30 @@ def save_player_name(name: str) -> None:
         logger.warning('Не удалось сохранить имя игрока')
 
 
-def load_scores() -> Scores:
-    """Читает личные рекорды из локального файла."""
+def load_scores() -> tuple[Scores, bool]:
+    """Возвращает доступные рекорды и признак полного чтения таблицы."""
     try:
         scores = json.loads(SCORES_FILE.read_text(encoding='utf-8'))
     except FileNotFoundError:
         logger.info('SCORES first launch')
-        return {}
+        return {}, True
     except (OSError, ValueError, RecursionError):
         logger.exception('SCORES read failed')
-        return {}
+        return {}, False
     if not isinstance(scores, dict):
         logger.warning('SCORES invalid format')
-        return {}
-    return {
+        return {}, False
+    valid_scores = {
         name: score
         for name, score in scores.items()
         if is_valid_name(name)
         and type(score) is int
         and 0 < score < len(CELLS)
     }
+    if len(valid_scores) != len(scores):
+        logger.warning('SCORES invalid entries')
+        return valid_scores, False
+    return valid_scores, True
 
 
 def save_scores(scores: Scores) -> bool:
@@ -791,8 +795,9 @@ class Arcade:
         self.resume: GameState | None = None
         self.player: str = load_player_name()
         self.name: str = ''
-        self.scores: Scores = load_scores()
-        self.saved: bool = True
+        scores, loaded = load_scores()
+        self.scores: Scores = scores
+        self.saved: bool = loaded
         self.elapsed: float = 0.0
         self.animation_ms: int = 0
         self.jungle: Jungle = Jungle()
@@ -818,12 +823,26 @@ class Arcade:
             self.elapsed = 0.0
             logger.info('RESTART')
 
+    def update_record(self, score: int) -> bool:
+        """Сверяет рекорды с диском и сообщает, улучшен ли результат."""
+        if self.saved and score <= self.scores.get(self.player, 0):
+            return False
+
+        stored, loaded = load_scores()
+        for name, best in stored.items():
+            self.scores[name] = max(best, self.scores.get(name, 0))
+
+        new_best = score > self.scores.get(self.player, 0)
+        if new_best:
+            self.scores[self.player] = score
+        self.saved = loaded
+        if loaded and self.scores != stored:
+            self.saved = save_scores(self.scores)
+        return new_best
+
     def finish(self, score: int, won: bool) -> None:
         """Фиксирует результат до сброса змейки."""
-        self.new_best = score > self.scores.get(self.player, 0)
-        if self.new_best:
-            self.scores[self.player] = score
-            self.saved = save_scores(self.scores)
+        self.new_best = self.update_record(score)
         self.result = f'{self.player}  /  {score:04}'
         self.state = 'win' if won else 'over'
         self.restart_state = 'play'
@@ -952,13 +971,13 @@ def draw_menu(game: Arcade) -> None:
         draw_text(f'{index + 1:02}', row_y, color, 24, 163)
         draw_text(name, row_y, color)
         draw_text(f'{game.scores[name]:04}', row_y, color, 24, 477)
-    if not leaders:
+    if not leaders and game.saved:
         draw_text('Поставьте первый рекорд!', 315)
     if game.result:
         draw_text('Последняя партия: ' + game.result, 412, MINT)
     hint = 'HOME  /  Вернуться к партии' if game.resume else 'ENTER  /  Играть'
     if not game.saved:
-        hint = 'Не удалось сохранить рекорды на диск'
+        hint = 'Файл рекордов недоступен. Новые рекорды пока в памяти'
     draw_text(hint, 448, BORDER_COLOR if game.saved else PINK)
 
 
@@ -985,7 +1004,8 @@ def draw_frame(game: Arcade, snake: Snake, apple: Apple) -> None:
         draw_text('GAME OVER', 185, color, 29, scale=3)
         draw_text(game.result, 250, WHITE, 32)
         if game.new_best:
-            draw_text('ЛИЧНЫЙ РЕКОРД!', 295, GOLD)
+            title = 'ЛИЧНЫЙ РЕКОРД!' if game.saved else 'РЕКОРД СЕАНСА!'
+            draw_text(title, 295, GOLD)
     else:
         game.set_caption('Змейка | Изгиб Питона')
         draw_menu(game)
