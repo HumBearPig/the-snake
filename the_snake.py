@@ -557,6 +557,8 @@ class Snake(GameObject):
         """Создаёт змейку из одной клетки и слой для её отрисовки."""
         super().__init__(body_color=body_color)
         self.layer: pg.Surface = pg.Surface(screen.get_size(), pg.SRCALPHA)
+        self.drawn_color: Color = body_color
+        self.drawn_head: pg.Surface | None = None
         self.reset(RIGHT)
 
     def reset(self, direction: Direction | None = None) -> None:
@@ -605,8 +607,8 @@ class Snake(GameObject):
         new_y = (head_y + dy * GRID_SIZE) % BOARD_HEIGHT
         new_head = (new_x, new_y)
         self.positions.insert(0, new_head)
-        # При двух шагах без отрисовки last сохранит лишь последнюю клетку.
-        if self.body_changed and self.last is not None:
+        # За несколько шагов без отрисовки могут измениться и другие клетки.
+        if self.body_changed:
             self.needs_full_redraw = True
         self.last = self.positions.pop()
         self.body_changed = True
@@ -642,29 +644,42 @@ class Snake(GameObject):
         self.layer.fill(TRANSPARENT, image.get_rect(topleft=position))
         self.layer.blit(image, position)
 
+    def draw_body_segment(self, index: int) -> None:
+        """Выбирает форму сегмента по его соседям и рисует его."""
+        position = self.positions[index]
+        front = neighbor_direction(position, self.positions[index - 1])
+        back = None
+        if index < self.length - 1:
+            back = neighbor_direction(position, self.positions[index + 1])
+        image = body_sprite(front, back, self.body_color)
+        self.draw_segment(image, position)
+
     def draw_body(self) -> None:
-        """Очищает устаревшие пиксели и рисует тело от шеи до хвоста."""
+        """После шага перерисовывает только изменившиеся сегменты тела."""
+        length = self.length
         if self.needs_full_redraw:
             self.layer.fill(TRANSPARENT)
+            for index in range(1, length):
+                self.draw_body_segment(index)
+            self.drawn_color = self.body_color
             self.needs_full_redraw = False
-        elif self.last is not None:
-            last_rect = pg.Rect(self.last, (GRID_SIZE, GRID_SIZE))
-            self.layer.fill(TRANSPARENT, last_rect)
-        length = self.length
-        for index in range(1, length):
-            position = self.positions[index]
-            front = neighbor_direction(position, self.positions[index - 1])
-            back = None
-            if index < length - 1:
-                back = neighbor_direction(position, self.positions[index + 1])
-            image = body_sprite(front, back, self.body_color)
-            self.draw_segment(image, position)
+        else:
+            if self.last is not None:
+                last_rect = pg.Rect(self.last, (GRID_SIZE, GRID_SIZE))
+                self.layer.fill(TRANSPARENT, last_rect)
+            if length > 1:
+                self.draw_body_segment(1)
+            if length > 2 and self.last is not None:
+                self.draw_body_segment(length - 1)
         self.body_changed = False
 
     def draw(self, time_ms: int = 0) -> None:
         """Анимирует голову независимо от частоты движения змейки."""
-        if self.body_changed:
+        if self.drawn_color != self.body_color:
+            self.needs_full_redraw = True
+        if self.body_changed or self.needs_full_redraw:
             self.draw_body()
+            self.drawn_head = None
         blink_phase = time_ms % BLINK_PERIOD_MS
         blink = blink_phase >= BLINK_PERIOD_MS - BLINK_DURATION_MS
         frame = time_ms % TONGUE_PERIOD_MS // TONGUE_FRAME_MS
@@ -672,7 +687,9 @@ class Snake(GameObject):
         head = head_sprite(
             self.direction, self.length == 1, blink, tongue, self.body_color
         )
-        self.draw_segment(head, self.get_head_position())
+        if head is not self.drawn_head:
+            self.draw_segment(head, self.get_head_position())
+            self.drawn_head = head
         screen.blit(self.layer, (0, 0))
 
 
