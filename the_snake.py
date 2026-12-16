@@ -226,9 +226,11 @@ def apple_sprite(frame: int, color: Color) -> pg.Surface:
 
 @lru_cache
 def head_sprite(
-        direction: Direction, is_single: bool, blink: bool, tongue: int
+        direction: Direction, is_single: bool, blink: bool, tongue: int,
+        color: Color = SNAKE_COLOR
 ) -> pg.Surface:
     """Поворачивает голову с нужным кадром глаз и язычка."""
+    palette = sprite_palette(SCALES, color)
     image = pixel_art((
         '.....0000000',
         '...00445555400',
@@ -250,11 +252,11 @@ def head_sprite(
         '..0111111111110',
         '...0011111100',
         '.....0000000',
-    ), SCALES)
+    ), palette)
     if is_single:
         image.fill(TRANSPARENT, (0, 0, 1, SPRITE_SIZE))
     else:
-        image.fill(SCALES[3], (0, 5, 2, 10))
+        image.fill(color, (0, 5, 2, 10))
     for eye_y in (5, 14):
         image.fill(EYE_DARK, (8, eye_y, 6, 1))
         if not blink:
@@ -522,9 +524,12 @@ class GameObject:
 class Apple(GameObject):
     """Яблоко, которое появляется в свободной клетке поля."""
 
-    def __init__(self, occupied_cells: Iterable[Point] = ()) -> None:
+    def __init__(
+            self, occupied_cells: Iterable[Point] = (),
+            body_color: Color = APPLE_COLOR
+    ) -> None:
         """Задаёт цвет и начальное положение яблока."""
-        super().__init__(APPLE_COLOR)
+        super().__init__(body_color=body_color)
         self.randomize_position(occupied_cells)
 
     def randomize_position(self, occupied_cells: Iterable[Point] = ()) -> None:
@@ -548,9 +553,9 @@ class Apple(GameObject):
 class Snake(GameObject):
     """Змейка, которая растёт после каждого съеденного яблока."""
 
-    def __init__(self) -> None:
+    def __init__(self, body_color: Color = SNAKE_COLOR) -> None:
         """Создаёт змейку из одной клетки и слой для её отрисовки."""
-        super().__init__(SNAKE_COLOR)
+        super().__init__(body_color=body_color)
         self.layer: pg.Surface = pg.Surface(screen.get_size(), pg.SRCALPHA)
         self.reset(RIGHT)
 
@@ -653,7 +658,9 @@ class Snake(GameObject):
         blink = blink_phase >= BLINK_PERIOD_MS - BLINK_DURATION_MS
         frame = time_ms % TONGUE_PERIOD_MS // TONGUE_FRAME_MS
         tongue = TONGUE_LENGTHS[min(frame, len(TONGUE_LENGTHS) - 1)]
-        head = head_sprite(self.direction, self.length == 1, blink, tongue)
+        head = head_sprite(
+            self.direction, self.length == 1, blink, tongue, self.body_color
+        )
         self.draw_segment(head, self.get_head_position())
         screen.blit(self.layer, (0, 0))
 
