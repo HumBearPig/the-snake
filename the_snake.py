@@ -599,11 +599,11 @@ class Snake(GameObject):
 
     def move(self, apple_position: Point | None = None) -> None:
         """Перемещает змейку, сохраняя хвост при съедании яблока."""
-        head = self.get_head_position()
-        new_head = (
-            (head[0] + self.direction[0] * GRID_SIZE) % BOARD_WIDTH,
-            (head[1] + self.direction[1] * GRID_SIZE) % BOARD_HEIGHT
-        )
+        head_x, head_y = self.get_head_position()
+        dx, dy = self.direction
+        new_x = (head_x + dx * GRID_SIZE) % BOARD_WIDTH
+        new_y = (head_y + dy * GRID_SIZE) % BOARD_HEIGHT
+        new_head = (new_x, new_y)
         target_length = self.length
         if new_head == apple_position:
             target_length += 1
@@ -620,12 +620,12 @@ class Snake(GameObject):
                         self.get_speed())
         if logger.isEnabledFor(logging.DEBUG):
             wrapped = (
-                abs(head[0] - new_head[0]) > GRID_SIZE
-                or abs(head[1] - new_head[1]) > GRID_SIZE
+                abs(head_x - new_x) > GRID_SIZE
+                or abs(head_y - new_y) > GRID_SIZE
             )
             logger.debug(
                 '%s %s -> %s direction=%s score=%d tail_removed=%s',
-                'WRAP' if wrapped else 'MOVE', head, new_head,
+                'WRAP' if wrapped else 'MOVE', (head_x, head_y), new_head,
                 self.direction, self.score, self.last
             )
 
