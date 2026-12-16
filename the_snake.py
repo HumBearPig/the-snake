@@ -512,8 +512,11 @@ class GameObject:
         )
         self.body_color: Color = body_color
 
-    def draw(self) -> None:
-        """Отрисовывает объект на экране."""
+    def draw(self, time_ms: int = 0) -> None:
+        """Задаёт общий интерфейс отрисовки для игровых объектов."""
+        raise NotImplementedError(
+            f'В классе {type(self).__name__} не реализован метод draw().'
+        )
 
 
 class Apple(GameObject):
