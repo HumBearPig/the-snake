@@ -568,7 +568,7 @@ class Snake(GameObject):
         self.next_direction: Direction | None = None
         self.queued_direction: Direction | None = None
         self.last: Point | None = None
-        self.layer.fill(TRANSPARENT)
+        self.first_frame: bool = True
         self.body_changed: bool = True
 
     @property
@@ -658,7 +658,10 @@ class Snake(GameObject):
         self.body_changed = False
 
     def draw(self, time_ms: int = 0) -> None:
-        """Анимирует голову независимо от частоты движения змейки."""
+        """Рисует змейку, полностью очищая слой только в первом кадре."""
+        if self.first_frame:
+            self.layer.fill(TRANSPARENT)
+            self.first_frame = False
         if self.body_changed:
             self.draw_body()
         blink_phase = time_ms % BLINK_PERIOD_MS
