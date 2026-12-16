@@ -561,7 +561,6 @@ class Snake(GameObject):
 
     def reset(self, direction: Direction | None = None) -> None:
         """Возвращает змейку в центр, по умолчанию выбирая случайный курс."""
-        self.length: int = 1
         self.positions: list[Point] = [self.position]
         self.direction: Direction = direction or choice(
             (UP, DOWN, LEFT, RIGHT)
@@ -571,6 +570,11 @@ class Snake(GameObject):
         self.last: Point | None = None
         self.layer.fill(TRANSPARENT)
         self.body_changed: bool = True
+
+    @property
+    def length(self) -> int:
+        """Возвращает количество сегментов змейки вместе с головой."""
+        return len(self.positions)
 
     @property
     def score(self) -> int:
@@ -600,18 +604,20 @@ class Snake(GameObject):
             (head[0] + self.direction[0] * GRID_SIZE) % BOARD_WIDTH,
             (head[1] + self.direction[1] * GRID_SIZE) % BOARD_HEIGHT
         )
+        target_length = self.length
+        if new_head == apple_position:
+            target_length += 1
+
         self.positions.insert(0, new_head)
         self.body_changed = True
-        if new_head == apple_position:
-            self.length += 1
-            logger.info('EAT score=%d speed=%.2f', self.score,
-                        self.get_speed())
-        if len(self.positions) > self.length:
+        if self.length > target_length:
             self.last = self.positions.pop()
             last_rect = pg.Rect(self.last, (GRID_SIZE, GRID_SIZE))
             self.layer.fill(TRANSPARENT, last_rect)
         else:
             self.last = None
+            logger.info('EAT score=%d speed=%.2f', self.score,
+                        self.get_speed())
         if logger.isEnabledFor(logging.DEBUG):
             wrapped = (
                 abs(head[0] - new_head[0]) > GRID_SIZE
@@ -640,11 +646,12 @@ class Snake(GameObject):
 
     def draw_body(self) -> None:
         """Обновляет сегменты от шеи до кончика хвоста после шага."""
-        for index in range(1, len(self.positions)):
+        length = self.length
+        for index in range(1, length):
             position = self.positions[index]
             front = neighbor_direction(position, self.positions[index - 1])
             back = None
-            if index < len(self.positions) - 1:
+            if index < length - 1:
                 back = neighbor_direction(position, self.positions[index + 1])
             image = body_sprite(front, back, self.body_color)
             self.draw_segment(image, position)
