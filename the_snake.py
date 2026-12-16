@@ -1054,7 +1054,6 @@ def main() -> None:
             if finished:
                 game.finish(snake.score, won)
                 snake.reset()
-                screen.fill(BOARD_BACKGROUND_COLOR)
             if ate_apple or finished:
                 apple.randomize_position(snake.positions)
 
